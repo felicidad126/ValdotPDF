@@ -1,7 +1,7 @@
 {
   "name": "valdotpdf",
   "productName": "ValdotPDF",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "Desktop PDF viewer and editor with a document library, true redaction and OCR",
   "main": "main.js",
   "author": "ValdotPDF",
@@ -59,7 +59,8 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "perMachine": false,
-      "shortcutName": "ValdotPDF"
+      "shortcutName": "ValdotPDF",
+      "artifactName": "ValdotPDF-Setup-${version}.${ext}"
     },
     "fileAssociations": [
       {
