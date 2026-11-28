@@ -121,6 +121,24 @@ try {
   const ocrMsg = await ev('__pd.msg()');
   const ocrWords = await ev(`(__pd.S.pages[1].ocr || []).map(w => w.t).join(' ')`);
   check('OCR reads the scanned page', ocrDone && /88213/.test(ocrWords), ocrMsg);
+  check('undo steps refer to OCR words instead of copying them', await ev(`!__pd.snap().includes('88213')`));
+  const key = (k, shift) => ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: '${k}', ctrlKey: true, shiftKey: ${!!shift}, bubbles: true }))`);
+  await key('z');
+  const undone = await ev(`!__pd.S.pages[1].ocr`);
+  await key('z', true);
+  check('Ctrl+Z removes the OCR text, Ctrl+Shift+Z brings it back', undone && /88213/.test(await ev(`(__pd.S.pages[1].ocr || []).map(w => w.t).join(' ')`)));
+  const refused = await ev(`(async () => {
+    const no = p => p.then(() => false, () => true);
+    return [
+      await no(api.lib.save({ id: '../../outside', state: { pages: [] } })),
+      await no(api.lib.load('not-a-document')),
+      await no(api.lib.addSource('00000000-0000-0000-0000-000000000000', new Uint8Array(4))),
+      await no(api.redact(new Uint8Array(4), [{ index: -1, rects: [[0, 0, 1, 1]] }])),
+      await no(api.previewPage({ id: __pd.docId(), src: 0, idx: 0, rects: [], scale: 1e9 })),
+      await no(api.ocr('not an image'))
+    ];
+  })()`);
+  check('main process refuses malformed requests', refused.every(Boolean), JSON.stringify(refused));
   check('page buttons under thumbnails show their icons', await ev(`(() => {
     const b = document.querySelector('.thumb [data-act="rot"]'), r = b.getBoundingClientRect(), s = b.querySelector('svg').getBoundingClientRect();
     return s.width > 0 && s.left >= r.left && s.right <= r.right && s.top >= r.top && s.bottom <= r.bottom;

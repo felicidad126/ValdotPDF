@@ -12,16 +12,14 @@ A Windows desktop PDF viewer and editor.
 
 ## Install
 
-Run `dist\ValdotPDF Setup 1.2.1.exe`. It installs for the current user (no admin rights needed) and lets you choose the folder. The installer is not code-signed, so Windows SmartScreen may warn the first time: choose **More info → Run anyway**.
+Download `ValdotPDF Setup <version>.exe` from the [Releases page](https://github.com/felicidad126/ValdotPDF/releases) and run it. It installs for the current user (no admin rights needed) and lets you choose the folder. If the installer is not code-signed, Windows SmartScreen may warn the first time: choose **More info → Run anyway**.
+
+To update, run the newer installer; your library is kept. Once a day ValdotPDF asks GitHub whether a newer release exists (no personal data is sent) and offers to open the download page. Switch this off, or check by hand, in the **Help** menu (press Alt to show the menu bar).
 
 ## Requirements for building
 
 - Windows 10 or 11
-- Node.js 20 or newer. A portable Node.js 22 is in `D:\Claude\tools\node`; it is not on the system PATH, so put it there for the current PowerShell window first:
-
-```
-$env:Path = "D:\Claude\tools\node;$env:Path"
-```
+- Node.js 20 or newer, with npm (check with `node -v`)
 
 ## Run from source
 
@@ -37,7 +35,7 @@ npm test
 npm run e2e
 ```
 
-- `npm test` checks that redaction really removes text from a PDF, including on a rotated page.
+- `npm test` checks that redaction really removes text from a PDF, including on a rotated page, and clears form-field values and comments under a box; and that PDFs with an owner password export with their content.
 - `npm run e2e` starts the real app with a throwaway library and drives it: imports a PDF, draws a redaction with the mouse, types text, runs OCR on a scanned page, checks autosave, builds the export and reads its text back. Screenshots and the exported PDF go to `test\output`.
 - `npm run test:full` (about 2 minutes) uses every feature the way a person would: all markup tools, select/move/resize/recolour, Delete and undo/redo, image and signature, rotate/insert/move/delete pages, adding pages, find, zoom, OCR, autosave and reopen, rename, Recycle Bin, migration from Proofdesk, and Export PDF. It then renders the exported PDF and checks the pixels where each markup should be. Rendered pages go to `test\output\full-export-page*.png`. Each run moves one throwaway test document to the Recycle Bin.
 - `npm run test:input` drives the app with genuine mouse and keyboard input (Chromium's own input pipeline, not script events): Text tool create/type/edit/Escape/Ctrl+Enter, tool shortcut keys, drawing by dragging, select and drag, Delete and Ctrl+Z. Script-dispatched events in the other tests can't catch bugs that depend on real clicks and focus; this one can.
@@ -50,7 +48,25 @@ npm run e2e
 npm run dist
 ```
 
-The installer is written to `dist\ValdotPDF Setup 1.2.1.exe`.
+The installer is written to `dist\ValdotPDF Setup <version>.exe`.
+
+### Code signing
+
+An unsigned installer triggers a SmartScreen warning. To sign, get an OV or EV code-signing certificate as a `.pfx` file and, in the same PowerShell window:
+
+```
+$env:CSC_LINK = "C:\path\to\certificate.pfx"
+$env:CSC_KEY_PASSWORD = "<certificate password>"
+npm run dist
+```
+
+`build/afterPack.js` signs `ValdotPDF.exe` with `signtool.exe` (from `SIGNTOOL_PATH`, the Windows SDK, or electron-builder's download); electron-builder signs the installer and uninstaller. Signatures are timestamped; `SIGN_TIMESTAMP_URL` changes the server. Check the result with `Get-AuthenticodeSignature "dist\ValdotPDF Setup <version>.exe"`. Without Windows Developer Mode, electron-builder prints "Cannot create symbolic link" errors while unpacking its signing tools; they concern macOS files only and the signing still completes.
+
+### Releasing
+
+1. Raise `version` in `package.json`, run the tests, then `npm run dist`.
+2. Create a GitHub release tagged `v<version>` and attach the installer. The app's update check compares its own version with the latest release's tag.
+3. The tagged source on GitHub is the published source for that version, as the AGPL requires.
 
 The icon is drawn in `build/icon.svg`. After changing it, run `npm run icon` to regenerate `build/icon.ico` and the PNGs. `build/afterPack.js` writes the icon and name into the .exe during the build.
 
@@ -63,6 +79,8 @@ Before version 1.1 the app was called Proofdesk and kept its library in `%APPDAT
 - `sources\0.pdf, 1.pdf …`: the original PDFs (unchanged copies)
 - `state.json`: page order, rotation, markups, OCR text
 - `meta.json`, `thumb.png`: name, dates, preview
+
+`%APPDATA%\ValdotPDF\settings.json` holds the automatic update-check setting.
 
 Deleting a document in the app moves its folder to the Recycle Bin.
 

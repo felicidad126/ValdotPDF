@@ -55,8 +55,20 @@ const RESIZABLE = { hl: 1, rect: 1, cover: 1, redact: 1, img: 1 };
 
 /* ---------- history & autosave ---------- */
 const undoStack = [], redoStack = [];
-const snap = () => JSON.stringify({ pages: S.pages, form: S.form });
-const restore = s => { const o = JSON.parse(s); S.pages = o.pages; S.form = o.form; };
+// Undo steps are JSON snapshots. OCR word lists are large and never changed in place (only
+// replaced or dropped), so a snapshot stores a reference to each list instead of a copy;
+// a 300-page scan then costs a few kilobytes per step instead of megabytes.
+const ocrIds = new WeakMap(), ocrById = new Map(); let ocrN = 0;
+const snap = () => JSON.stringify({ pages: S.pages, form: S.form }, (k, v) => {
+  if (k !== 'ocr' || !Array.isArray(v)) return v;
+  let id = ocrIds.get(v);
+  if (!id || !ocrById.has(id)) { id = '#ocr' + (++ocrN); ocrIds.set(v, id); ocrById.set(id, v); }
+  return id;
+});
+const restore = s => {
+  const o = JSON.parse(s, (k, v) => (k === 'ocr' && typeof v === 'string' ? ocrById.get(v) : v));
+  S.pages = o.pages; S.form = o.form;
+};
 function pushUndo(prev) { undoStack.push(prev ?? snap()); if (undoStack.length > 150) undoStack.shift(); redoStack.length = 0; scheduleSave(); updateUI(); }
 function undo() { commitEditor(); if (!undoStack.length) return; redoStack.push(snap()); restore(undoStack.pop()); afterHistory(); }
 function redo() { commitEditor(); if (!redoStack.length) return; undoStack.push(snap()); restore(redoStack.pop()); afterHistory(); }
@@ -1073,7 +1085,7 @@ $('#exportBtn').onclick = exportPdf;
 function resetEditor() {
   S.sources.forEach(s => { try { s.doc.loadingTask.destroy(); } catch {} });
   S.sources = []; S.pages = []; S.imgs = {}; S.form = {}; S.sel = null; S.cur = 0;
-  undoStack.length = 0; redoStack.length = 0; dirty = false;
+  undoStack.length = 0; redoStack.length = 0; ocrById.clear(); dirty = false;
   refresh();
 }
 async function openDoc(id) {
@@ -1271,7 +1283,7 @@ api.onClosing(async () => {
 });
 
 // Handles for the end-to-end test (test/e2e.mjs); only present when started with VALDOTPDF_TEST=1.
-if (api.isTest) window.__pd = { S, buildPdf, importFiles, appendFile, openDoc, saveNow, pageLines, pageFields, msg: () => $('#msg').textContent, undoCount: () => undoStack.length };
+if (api.isTest) window.__pd = { S, buildPdf, importFiles, appendFile, openDoc, saveNow, pageLines, pageFields, msg: () => $('#msg').textContent, undoCount: () => undoStack.length, snap, docId: () => DOC && DOC.id };
 
 renderSwatches();
 showView('lib');

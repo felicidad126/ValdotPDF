@@ -3,11 +3,16 @@ const path = require('path');
 const fs = require('fs/promises');
 const fss = require('fs');
 const crypto = require('crypto');
-const { pathToFileURL } = require('url');
+const { pathToFileURL, fileURLToPath } = require('url');
+const { safeFileName, isNewer } = require('./util');
 
 const TEST = process.env.VALDOTPDF_TEST === '1';
 // Lets the end-to-end test use a throwaway library instead of the real one.
 if (TEST && process.env.VALDOTPDF_USERDATA) app.setPath('userData', process.env.VALDOTPDF_USERDATA);
+
+const REPO = 'felicidad126/ValdotPDF';
+const RELEASES_URL = `https://github.com/${REPO}/releases`;
+const SOURCE_URL = `https://github.com/${REPO}`;
 
 // The app was called Proofdesk before 1.1. On first start, copy that library across
 // (the old folder is left in place as a backup).
@@ -35,6 +40,11 @@ async function writeJSON(file, value) {
   await fs.writeFile(tmp, JSON.stringify(value));
   await fs.rename(tmp, file);
 }
+async function loadMeta(dir) {
+  const meta = await readJSON(path.join(dir, 'meta.json'), null);
+  if (!meta) throw new Error('This document is no longer in the library.');
+  return meta;
+}
 const pdfArgs = argv => argv.filter(a => /\.pdf$/i.test(a) && fss.existsSync(a));
 async function readFiles(paths) {
   return Promise.all(paths.map(async f => ({ name: path.basename(f), bytes: new Uint8Array(await fs.readFile(f)) })));
@@ -46,11 +56,42 @@ async function sendFiles(paths) {
   else pendingFiles.push(...files);
 }
 
+/* ---------- checks on what the window sends ---------- */
+// Only the app's own window may call in, and only with the kinds of values it normally sends.
+const APP_PAGE = path.join(__dirname, 'src', 'index.html').toLowerCase();
+function fromAppPage(frame) {
+  try { return path.resolve(fileURLToPath(frame.url.split(/[?#]/)[0])).toLowerCase() === APP_PAGE; } catch { return false; }
+}
+function handle(channel, fn) {
+  ipcMain.handle(channel, (e, ...args) => {
+    if (!win || e.sender !== win.webContents || !e.senderFrame || !fromAppPage(e.senderFrame)) throw new Error('Not allowed');
+    return fn(...args);
+  });
+}
+function toBytes(v, what = 'file') {
+  if (v instanceof Uint8Array) return v;
+  if (v instanceof ArrayBuffer) return new Uint8Array(v);
+  throw new Error(`The ${what} is missing.`);
+}
+const isNum = v => typeof v === 'number' && Number.isFinite(v);
+const isRect = r => Array.isArray(r) && r.length === 4 && r.every(isNum);
+function rectList(v) {
+  if (v == null) return [];
+  if (!Array.isArray(v) || !v.every(isRect)) throw new Error('Invalid area');
+  return v;
+}
+function pageIndex(v) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0) throw new Error('Invalid page');
+  return n;
+}
+
 /* ---------- library ---------- */
-ipcMain.handle('lib:list', async () => {
+handle('lib:list', async () => {
   await fs.mkdir(libDir(), { recursive: true });
   const out = [];
   for (const id of await fs.readdir(libDir())) {
+    if (!/^[a-f0-9-]{36}$/i.test(id)) continue;
     const meta = await readJSON(path.join(libDir(), id, 'meta.json'), null);
     if (!meta) continue;
     let thumb = null;
@@ -60,105 +101,113 @@ ipcMain.handle('lib:list', async () => {
   return out.sort((a, b) => b.updated - a.updated);
 });
 
-ipcMain.handle('lib:create', async (_e, { name, bytes }) => {
+handle('lib:create', async ({ name, bytes } = {}) => {
+  const data = toBytes(bytes, 'PDF');
   const id = crypto.randomUUID();
   const dir = path.join(libDir(), id);
   await fs.mkdir(path.join(dir, 'sources'), { recursive: true });
-  await fs.writeFile(path.join(dir, 'sources', '0.pdf'), Buffer.from(bytes));
+  await fs.writeFile(path.join(dir, 'sources', '0.pdf'), data);
   const now = Date.now();
-  await writeJSON(path.join(dir, 'meta.json'), { id, name: String(name).replace(/\.pdf$/i, ''), created: now, updated: now, pageCount: 0, sources: 1 });
+  const title = String(name ?? '').replace(/\.pdf$/i, '').trim().slice(0, 200) || 'Untitled';
+  await writeJSON(path.join(dir, 'meta.json'), { id, name: title, created: now, updated: now, pageCount: 0, sources: 1 });
   return id;
 });
 
-ipcMain.handle('lib:load', async (_e, id) => {
+handle('lib:load', async id => {
   const dir = docDir(id);
-  const meta = await readJSON(path.join(dir, 'meta.json'), null);
-  if (!meta) throw new Error('This document is no longer in the library.');
+  const meta = await loadMeta(dir);
   const sources = [];
   for (let i = 0; i < meta.sources; i++) sources.push(new Uint8Array(await fs.readFile(path.join(dir, 'sources', `${i}.pdf`))));
   const state = await readJSON(path.join(dir, 'state.json'), null);
   return { meta, sources, state };
 });
 
-ipcMain.handle('lib:addSource', async (_e, { id, bytes }) => {
-  const dir = docDir(id);
-  const meta = await readJSON(path.join(dir, 'meta.json'), null);
+handle('lib:addSource', async ({ id, bytes } = {}) => {
+  const dir = docDir(id), data = toBytes(bytes, 'PDF');
+  const meta = await loadMeta(dir);
   const index = meta.sources;
-  await fs.writeFile(path.join(dir, 'sources', `${index}.pdf`), Buffer.from(bytes));
+  await fs.writeFile(path.join(dir, 'sources', `${index}.pdf`), data);
   meta.sources = index + 1; meta.updated = Date.now();
   await writeJSON(path.join(dir, 'meta.json'), meta);
   return index;
 });
 
-ipcMain.handle('lib:save', async (_e, { id, state, thumb, pageCount }) => {
+handle('lib:save', async ({ id, state, thumb, pageCount } = {}) => {
   const dir = docDir(id);
-  const meta = await readJSON(path.join(dir, 'meta.json'), null);
-  if (!meta) throw new Error('This document is no longer in the library.');
+  if (!state || typeof state !== 'object' || !Array.isArray(state.pages)) throw new Error('Nothing to save');
+  const meta = await loadMeta(dir);
   await writeJSON(path.join(dir, 'state.json'), state);
   if (typeof thumb === 'string' && thumb.startsWith('data:image/png;base64,')) {
     await fs.writeFile(path.join(dir, 'thumb.png'), Buffer.from(thumb.slice(22), 'base64'));
   }
-  meta.updated = Date.now(); meta.pageCount = pageCount;
+  meta.updated = Date.now();
+  if (Number.isInteger(pageCount) && pageCount >= 0) meta.pageCount = pageCount;
   await writeJSON(path.join(dir, 'meta.json'), meta);
   return meta.updated;
 });
 
-ipcMain.handle('lib:rename', async (_e, { id, name }) => {
+handle('lib:rename', async ({ id, name } = {}) => {
   const dir = docDir(id);
-  const meta = await readJSON(path.join(dir, 'meta.json'), null);
-  meta.name = String(name).trim().slice(0, 200) || meta.name;
+  const meta = await loadMeta(dir);
+  meta.name = String(name ?? '').trim().slice(0, 200) || meta.name;
   await writeJSON(path.join(dir, 'meta.json'), meta);
   return meta.name;
 });
 
 // Moves the document folder to the Windows Recycle Bin, so it can be restored from there.
-ipcMain.handle('lib:trash', async (_e, id) => { await shell.trashItem(docDir(id)); });
+handle('lib:trash', async id => { await shell.trashItem(docDir(id)); });
 
-ipcMain.handle('lib:folder', () => shell.openPath(libDir()));
+handle('lib:folder', async () => { await fs.mkdir(libDir(), { recursive: true }); return shell.openPath(libDir()); });
 
 /* ---------- files ---------- */
-ipcMain.handle('dialog:openPdf', async () => {
+handle('dialog:openPdf', async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Open PDF', properties: ['openFile', 'multiSelections'], filters: [{ name: 'PDF documents', extensions: ['pdf'] }] });
   return r.canceled ? [] : readFiles(r.filePaths);
 });
 
-ipcMain.handle('pdf:export', async (_e, { bytes, name }) => {
+// Files this session exported; "Show in folder" only opens these.
+const exported = new Set();
+handle('pdf:export', async ({ bytes, name } = {}) => {
+  const data = toBytes(bytes, 'PDF');
   // The end-to-end test can't click through the save window, so it names the file itself.
   if (TEST && process.env.VALDOTPDF_EXPORT_PATH) {
-    await fs.writeFile(process.env.VALDOTPDF_EXPORT_PATH, Buffer.from(bytes));
+    await fs.writeFile(process.env.VALDOTPDF_EXPORT_PATH, data);
+    exported.add(process.env.VALDOTPDF_EXPORT_PATH);
     return process.env.VALDOTPDF_EXPORT_PATH;
   }
   const r = await dialog.showSaveDialog(win, {
     title: 'Export PDF',
-    defaultPath: path.join(app.getPath('documents'), name),
+    defaultPath: path.join(app.getPath('documents'), safeFileName(name)),
     filters: [{ name: 'PDF document', extensions: ['pdf'] }]
   });
   if (r.canceled || !r.filePath) return null;
-  await fs.writeFile(r.filePath, Buffer.from(bytes));
+  await fs.writeFile(r.filePath, data);
+  exported.add(r.filePath);
   return r.filePath;
 });
 
-ipcMain.handle('shell:showItem', (_e, p) => { if (typeof p === 'string' && fss.existsSync(p)) shell.showItemInFolder(p); });
+handle('shell:showItem', p => { if (typeof p === 'string' && exported.has(p) && fss.existsSync(p)) shell.showItemInFolder(p); });
 
 /* ---------- redaction (MuPDF) ---------- */
 let redactMod = null;
-ipcMain.handle('pdf:redact', async (_e, { bytes, pages }) => {
-  redactMod = redactMod || await import(pathToFileURL(path.join(__dirname, 'redact.mjs')).href);
-  return redactMod.redactPdf(new Uint8Array(bytes), pages);
+const redactLib = async () => (redactMod = redactMod || await import(pathToFileURL(path.join(__dirname, 'redact.mjs')).href));
+handle('pdf:redact', async ({ bytes, pages } = {}) => {
+  if (!Array.isArray(pages)) throw new Error('Invalid pages');
+  const clean = pages.map(p => ({ index: pageIndex(p && p.index), rects: rectList(p.rects), textOnly: rectList(p.textOnly) }));
+  return (await redactLib()).redactPdf(toBytes(bytes, 'PDF'), clean);
 });
 // Decrypted copy of an owner-password PDF for building the export (null when not encrypted).
-ipcMain.handle('pdf:unlock', async (_e, bytes) => {
-  redactMod = redactMod || await import(pathToFileURL(path.join(__dirname, 'redact.mjs')).href);
-  return redactMod.unlockPdf(new Uint8Array(bytes));
-});
+handle('pdf:unlock', async bytes => (await redactLib()).unlockPdf(toBytes(bytes, 'PDF')));
 // Page preview with edited text already removed, so the editor shows what the export will.
 const sourceCache = new Map();
-ipcMain.handle('pdf:preview', async (_e, { id, src, idx, rects, scale, rot }) => {
-  redactMod = redactMod || await import(pathToFileURL(path.join(__dirname, 'redact.mjs')).href);
-  const file = path.join(docDir(id), 'sources', `${Number(src)}.pdf`);
+handle('pdf:preview', async ({ id, src, idx, rects, scale, rot } = {}) => {
+  const sc = Number(scale), r = Number(rot) || 0;
+  if (!(sc > 0 && sc <= 16)) throw new Error('Invalid zoom');
+  if (![0, 90, 180, 270].includes(r)) throw new Error('Invalid rotation');
+  const file = path.join(docDir(id), 'sources', `${pageIndex(src)}.pdf`);
   let bytes = sourceCache.get(file);
   if (!bytes) { bytes = new Uint8Array(await fs.readFile(file)); sourceCache.set(file, bytes); if (sourceCache.size > 8) sourceCache.delete(sourceCache.keys().next().value); }
-  return redactMod.previewPage(bytes, Number(idx), rects, Number(scale), Number(rot) || 0);
+  return (await redactLib()).previewPage(bytes, pageIndex(idx), rectList(rects), sc, r);
 });
 
 /* ---------- OCR (Tesseract) ---------- */
@@ -188,14 +237,45 @@ async function startOcr() {
   });
   return ocrWorker;
 }
-ipcMain.handle('ocr:recognize', async (_e, png) => {
+handle('ocr:recognize', async png => {
   const worker = await getOcr();
-  const { data } = await worker.recognize(Buffer.from(png));
+  const { data } = await worker.recognize(Buffer.from(toBytes(png, 'image')));
   return (data.words || []).map(w => ({ t: w.text, c: w.confidence, b: [w.bbox.x0, w.bbox.y0, w.bbox.x1, w.bbox.y1] }));
 });
 
+/* ---------- updates ---------- */
+// Asks GitHub for the latest release (a plain request; nothing about the user is sent) and
+// offers to open the download page. Automatic checks run at most once a day and can be
+// switched off in the Help menu.
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+let settings = { checkUpdates: true, lastUpdateCheck: 0 };
+const saveSettings = () => writeJSON(settingsFile(), settings).catch(e => console.error('Could not save settings:', e));
+async function checkForUpdates(manual) {
+  settings.lastUpdateCheck = Date.now(); saveSettings();
+  let rel;
+  try {
+    const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { 'User-Agent': 'ValdotPDF', Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
+    rel = await r.json();
+  } catch (e) {
+    if (manual && win) dialog.showMessageBox(win, { type: 'warning', title: 'Check for updates', message: 'Couldn\'t check for updates.', detail: `${e.message}. You can look for new versions at ${RELEASES_URL}.` });
+    return;
+  }
+  const version = String(rel.tag_name || '').replace(/^v/, '');
+  if (!win) return;
+  if (version && isNewer(version, app.getVersion())) {
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'info', title: 'Update available', buttons: ['Open download page', 'Later'], defaultId: 0, cancelId: 1,
+      message: `ValdotPDF ${version} is available.`, detail: `You have version ${app.getVersion()}. Download the new installer and run it; your library is kept.`
+    });
+    if (response === 0) shell.openExternal(/^https:\/\/github\.com\//.test(rel.html_url || '') ? rel.html_url : RELEASES_URL);
+  } else if (manual) {
+    dialog.showMessageBox(win, { type: 'info', title: 'Check for updates', message: 'ValdotPDF is up to date.', detail: `Version ${app.getVersion()} is the latest.` });
+  }
+}
+
 /* ---------- window ---------- */
-ipcMain.on('app:closeReady', () => { allowClose = true; if (win) win.close(); });
+ipcMain.on('app:closeReady', e => { if (!win || e.sender !== win.webContents) return; allowClose = true; win.close(); });
 
 function createWindow() {
   win = new BrowserWindow({
@@ -224,11 +304,26 @@ function createWindow() {
   win.on('closed', () => { win = null; });
 }
 
-Menu.setApplicationMenu(Menu.buildFromTemplate([
-  { label: 'File', submenu: [{ label: 'Show library folder', click: () => shell.openPath(libDir()) }, { type: 'separator' }, { role: 'quit' }] },
-  { label: 'Edit', submenu: [{ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
-  { label: 'View', submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'togglefullscreen' }] }
-]));
+function buildMenu() {
+  // Reload skips the save-before-close step and DevTools are for development, so the installed
+  // app doesn't offer them.
+  const dev = !app.isPackaged || TEST;
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: 'File', submenu: [{ label: 'Show library folder', click: () => shell.openPath(libDir()) }, { type: 'separator' }, { role: 'quit' }] },
+    { label: 'Edit', submenu: [{ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
+    { label: 'View', submenu: [...(dev ? [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }] : []), { role: 'togglefullscreen' }] },
+    { label: 'Help', submenu: [
+      { label: 'Check for updates…', click: () => checkForUpdates(true) },
+      { label: 'Check for updates automatically', type: 'checkbox', checked: settings.checkUpdates, click: item => { settings.checkUpdates = item.checked; saveSettings(); } },
+      { type: 'separator' },
+      { label: 'Source code and licence', click: () => shell.openExternal(SOURCE_URL) },
+      { label: 'About ValdotPDF', click: () => dialog.showMessageBox(win, {
+        type: 'info', title: 'About ValdotPDF', message: `ValdotPDF ${app.getVersion()}`,
+        detail: `Desktop PDF viewer and editor.\n\nFree software under the GNU AGPL v3 or later. It includes MuPDF (AGPL), PDF.js and Tesseract.js (Apache-2.0), pdf-lib (MIT) and Electron (MIT); see THIRD_PARTY_NOTICES.md in the app folder.\n\nSource code: ${SOURCE_URL}`
+      }) }
+    ] }
+  ]));
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -237,10 +332,15 @@ if (!app.requestSingleInstanceLock()) {
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
     sendFiles(pdfArgs(argv.slice(1)));
   });
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    settings = { ...settings, ...(await readJSON(settingsFile(), {})) };
+    buildMenu();
     migrateLibrary();
     createWindow();
     sendFiles(pdfArgs(process.argv.slice(1)));
+    if (!TEST && app.isPackaged && settings.checkUpdates && Date.now() - settings.lastUpdateCheck > 24 * 3600 * 1000) {
+      setTimeout(() => checkForUpdates(false), 8000);
+    }
   });
   app.on('window-all-closed', async () => {
     if (ocrWorker) { try { await ocrWorker.terminate(); } catch {} }
