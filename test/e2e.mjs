@@ -154,6 +154,8 @@ try {
   check('no errors in the window console', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
 } catch (e) {
   check('test run', false, e.message);
+  if (pageErrors.length) console.log('\nWindow errors:\n' + pageErrors.slice(0, 5).join('\n'));
+  try { console.log('Library message: ' + await ev(`document.querySelector('#libMsg').textContent`)); } catch {}
 } finally {
   try { ws.close(); } catch {}
   child.kill();

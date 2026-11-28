@@ -109,7 +109,8 @@ try {
   check('type into a text field', f1['0:customer_name'] === 'PT Contoh Jaya', f1['0:customer_name']);
   check('type two lines into a multi-line field', f1['0:notes'] === 'Line one\nLine two');
   check('tick a checkbox', f1['0:agree'] === true);
-  check('choose a radio button', f1['0:payment'] === '1' && await ev(`document.querySelectorAll('.fld[title="payment"]')[1].checked`), f1['0:payment']);
+  // pdf.js 4+ reports the option's name ("Cash"); older versions gave its appearance state ("1")
+  check('choose a radio button', ['1', 'cash'].includes(String(f1['0:payment']).toLowerCase()) && await ev(`document.querySelectorAll('.fld[title="payment"]')[1].checked`), f1['0:payment']);
   check('change a dropdown with the keyboard', f1['0:city'] === 'Bandung', f1['0:city']);
   await press('z', { ctrl: true });
   const afterUndo = JSON.parse(await form());

@@ -5,7 +5,7 @@ A Windows desktop PDF viewer and editor.
 - **Library**: every PDF you add is copied into the library; markups and page changes save automatically. Originals on disk are never changed.
 - **Markup**: text, highlight, box, freehand pen, white-out, images, drawn signatures. Undo/redo.
 - **Pages**: rotate, reorder, delete, insert blank pages, append another PDF.
-- **Redact**: boxes drawn with the Redact tool permanently remove the text, drawings and image pixels underneath when you export (MuPDF).
+- **Redact**: boxes drawn with the Redact tool permanently remove the text, drawings and image pixels underneath when you export (MuPDF). Comments, sticky notes and links that touch a box are deleted too. If a box touches a form field, the form is flattened first so the field's value is removed with the rest (the exported form is then no longer fillable).
 - **Fill in forms**: a PDF's own form fields (text, multi-line, checkboxes, radio buttons, dropdowns) appear as input boxes on the page. Values save with the document; on export they are written into the fields and the form is flattened, so the values become part of the page. If a form can't be flattened, the values are drawn onto the page instead.
 - **Edit text** (E): click a line of the PDF's own text to change it, e.g. a price, date or name. The editor matches its position, size, colour and font style (sans, serif or monospace; bold, italic). On export, only the old text under the line is removed (backgrounds, table lines and images stay), then the new text is written in the matching standard PDF font. The editor draws pages that have edits with the same engine as the export, so the old words are already gone on screen and backgrounds, gradients and lines look exactly as they will in the exported file. Each line is edited on its own; text doesn't reflow like in Word. Pages with edited text can't be rotated until the edits are removed.
 - **Make searchable**: OCR for scanned pages (Tesseract, English). The recognized text is searchable in the app and is embedded as an invisible text layer in the exported PDF.
@@ -70,8 +70,8 @@ Deleting a document in the app moves its folder to the Recycle Bin.
 
 - White-out only covers content. Use **Redact** when the content must be removed.
 - Text you add uses Helvetica, so characters outside Western European (WinAnsi) are replaced with `?`.
-- Password-protected PDFs need the password removed before adding them.
-- MuPDF is licensed under AGPL-3.0. Using ValdotPDF inside your organization is fine; distributing it to outside parties means offering them the source code, or buying a commercial MuPDF license from Artifex.
+- PDFs that need a password to open must have it removed before adding them. PDFs with only an owner password (they open freely but restrict editing) work; the exported copy has no restrictions.
+- ValdotPDF is licensed under AGPL-3.0-or-later (`LICENSE`) because it includes MuPDF. Third-party components and their licences are listed in `THIRD_PARTY_NOTICES.md`. Using ValdotPDF inside your organization is fine; distributing it to outside parties means offering them the source code, or buying a commercial MuPDF license from Artifex.
 
 ## Project layout
 

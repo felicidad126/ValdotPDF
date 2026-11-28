@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('api', {
   exportPdf: (bytes, name) => ipcRenderer.invoke('pdf:export', { bytes, name }),
   showItem: p => ipcRenderer.invoke('shell:showItem', p),
   redact: (bytes, pages) => ipcRenderer.invoke('pdf:redact', { bytes, pages }),
+  unlock: bytes => ipcRenderer.invoke('pdf:unlock', bytes),
   previewPage: opts => ipcRenderer.invoke('pdf:preview', opts),
   ocr: png => ipcRenderer.invoke('ocr:recognize', png),
   onOcrProgress: fn => ipcRenderer.on('ocr:progress', (_e, m) => fn(m)),

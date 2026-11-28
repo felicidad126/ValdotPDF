@@ -146,6 +146,11 @@ ipcMain.handle('pdf:redact', async (_e, { bytes, pages }) => {
   redactMod = redactMod || await import(pathToFileURL(path.join(__dirname, 'redact.mjs')).href);
   return redactMod.redactPdf(new Uint8Array(bytes), pages);
 });
+// Decrypted copy of an owner-password PDF for building the export (null when not encrypted).
+ipcMain.handle('pdf:unlock', async (_e, bytes) => {
+  redactMod = redactMod || await import(pathToFileURL(path.join(__dirname, 'redact.mjs')).href);
+  return redactMod.unlockPdf(new Uint8Array(bytes));
+});
 // Page preview with edited text already removed, so the editor shows what the export will.
 const sourceCache = new Map();
 ipcMain.handle('pdf:preview', async (_e, { id, src, idx, rects, scale, rot }) => {
