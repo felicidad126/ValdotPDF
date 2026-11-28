@@ -21,8 +21,10 @@ function status(t, kind, action) {
 function libStatus(t, kind) { const m = $('#libMsg'); m.textContent = t; m.className = 'msg ' + (kind || ''); }
 
 const pdfjs = window.pdfjsLib;
-pdfjs.GlobalWorkerOptions.workerSrc = '../node_modules/pdfjs-dist/build/pdf.worker.min.js';
-const PDFJS_OPTS = { isEvalSupported: false, cMapUrl: '../node_modules/pdfjs-dist/cmaps/', cMapPacked: true, standardFontDataUrl: '../node_modules/pdfjs-dist/standard_fonts/' };
+pdfjs.GlobalWorkerOptions.workerSrc = '../node_modules/pdfjs-dist/build/pdf.worker.min.mjs';
+const PDFJS_ROOT = '../node_modules/pdfjs-dist/';
+// wasm: JPEG 2000 / JBIG2 images and ICC colours; iccs: the CMYK profile
+const PDFJS_OPTS = { cMapUrl: PDFJS_ROOT + 'cmaps/', cMapPacked: true, standardFontDataUrl: PDFJS_ROOT + 'standard_fonts/', wasmUrl: PDFJS_ROOT + 'wasm/', iccUrl: PDFJS_ROOT + 'iccs/' };
 
 /* ---------- geometry ---------- */
 const pageById = id => S.pages.find(p => p.id === id);
@@ -53,8 +55,20 @@ const RESIZABLE = { hl: 1, rect: 1, cover: 1, redact: 1, img: 1 };
 
 /* ---------- history & autosave ---------- */
 const undoStack = [], redoStack = [];
-const snap = () => JSON.stringify({ pages: S.pages, form: S.form });
-const restore = s => { const o = JSON.parse(s); S.pages = o.pages; S.form = o.form; };
+// Undo steps are JSON snapshots. OCR word lists are large and never changed in place (only
+// replaced or dropped), so a snapshot stores a reference to each list instead of a copy;
+// a 300-page scan then costs a few kilobytes per step instead of megabytes.
+const ocrIds = new WeakMap(), ocrById = new Map(); let ocrN = 0;
+const snap = () => JSON.stringify({ pages: S.pages, form: S.form }, (k, v) => {
+  if (k !== 'ocr' || !Array.isArray(v)) return v;
+  let id = ocrIds.get(v);
+  if (!id || !ocrById.has(id)) { id = '#ocr' + (++ocrN); ocrIds.set(v, id); ocrById.set(id, v); }
+  return id;
+});
+const restore = s => {
+  const o = JSON.parse(s, (k, v) => (k === 'ocr' && typeof v === 'string' ? ocrById.get(v) : v));
+  S.pages = o.pages; S.form = o.form;
+};
 function pushUndo(prev) { undoStack.push(prev ?? snap()); if (undoStack.length > 150) undoStack.shift(); redoStack.length = 0; scheduleSave(); updateUI(); }
 function undo() { commitEditor(); if (!undoStack.length) return; redoStack.push(snap()); restore(undoStack.pop()); afterHistory(); }
 function redo() { commitEditor(); if (!redoStack.length) return; undoStack.push(snap()); restore(redoStack.pop()); afterHistory(); }
@@ -115,7 +129,7 @@ async function pageFields(p) {
     const pg = await getPg(p.src, p.idx), vp = pg.getViewport({ scale: 1, rotation: R });
     const annots = await pg.getAnnotations({ intent: 'display' });
     return annots.filter(a => a.annotationType === 20 && a.fieldName && !a.hidden && ['Tx', 'Btn', 'Ch'].includes(a.fieldType) && !a.pushButton).map(a => {
-      const [x1, y1, x2, y2] = vp.convertToViewportRectangle(a.rect);
+      const [x1, y1] = vp.convertToViewportPoint(a.rect[0], a.rect[1]), [x2, y2] = vp.convertToViewportPoint(a.rect[2], a.rect[3]);
       const kind = a.fieldType === 'Tx' ? 'text' : a.fieldType === 'Ch' ? 'choice' : a.checkBox ? 'check' : a.radioButton ? 'radio' : null;
       return {
         kind, name: a.fieldName, key: `${p.src}:${a.fieldName}`, readOnly: !!a.readOnly, multiLine: !!a.multiLine, maxLen: a.maxLen || 0,
@@ -177,9 +191,12 @@ async function pageLines(p) {
 function guessFont(pg, fontName, family) {
   let f = null;
   try { if (pg.commonObjs.has(fontName)) f = pg.commonObjs.get(fontName); } catch {}
-  const nm = ((f && (f.name || f.loadedName)) || '').replace(/^[A-Z]{6}\+/, '');
-  const mono = !!(f && f.isMonospace) || /courier|mono|consol/i.test(nm) || family === 'monospace';
-  const serif = !mono && (!!(f && f.isSerifFont) || (/times|serif|roman|georgia|garamond|cambria|minion|book/i.test(nm) && !/sans/i.test(nm)) || (!nm && family === 'serif'));
+  // pdf.js 4+ no longer exposes the font's name; its fallback family (from the font's flags and
+  // name, worked out in the worker) says serif / sans-serif / monospace instead.
+  const nm = ((f && f.name) || '').replace(/^[A-Z]{6}\+/, '');
+  const fb = (f && f.fallbackName) || family;
+  const mono = !!(f && f.isMonospace) || /courier|mono|consol/i.test(nm) || fb === 'monospace' || family === 'monospace';
+  const serif = !mono && (!!(f && f.isSerifFont) || (/times|serif|roman|georgia|garamond|cambria|minion|book/i.test(nm) && !/sans/i.test(nm)) || (!nm && (fb === 'serif' || family === 'serif')));
   return {
     font: mono ? 'mono' : serif ? 'serif' : 'sans',
     bold: !!(f && (f.bold || f.black)) || /bold|black|heavy|semibold|demi/i.test(nm),
@@ -222,7 +239,7 @@ async function renderTo(p, sc, holder) {
   if (p.src < 0) return off;
   if (holder.task) { holder.task.cancel(); holder.task = null; }
   const pg = await getPg(p.src, p.idx);
-  const t = pg.render({ canvasContext: ctx, viewport: pg.getViewport({ scale: sc, rotation: R }) });
+  const t = pg.render({ canvas: off, canvasContext: ctx, viewport: pg.getViewport({ scale: sc, rotation: R }) });
   holder.task = t;
   try { await t.promise; } catch (e) { return null; } finally { if (holder.task === t) holder.task = null; }
   return off;
@@ -986,11 +1003,13 @@ async function buildPdf() {
     if (p.src < 0) page = out.addPage([p.w, p.h]);
     else {
       if (!libDocs[p.src]) {
-        libDocs[p.src] = await PDFDocument.load(S.sources[p.src].bytes, { ignoreEncryption: true });
+        // pdf-lib can't decrypt; owner-password PDFs are unlocked first, or their pages come out blank
+        const srcBytes = (await api.unlock(S.sources[p.src].bytes)) || S.sources[p.src].bytes;
+        libDocs[p.src] = await PDFDocument.load(srcBytes);
         try { formFields += await fillForm(libDocs[p.src], p.src); }
         catch (e) {
           console.warn('Form could not be flattened, drawing values instead:', e);
-          libDocs[p.src] = await PDFDocument.load(S.sources[p.src].bytes, { ignoreEncryption: true });
+          libDocs[p.src] = await PDFDocument.load(srcBytes);
           formFallback.add(p.src);
         }
       }
@@ -1064,9 +1083,9 @@ $('#exportBtn').onclick = exportPdf;
 
 /* ---------- documents ---------- */
 function resetEditor() {
-  S.sources.forEach(s => { try { s.doc.destroy(); } catch {} });
+  S.sources.forEach(s => { try { s.doc.loadingTask.destroy(); } catch {} });
   S.sources = []; S.pages = []; S.imgs = {}; S.form = {}; S.sel = null; S.cur = 0;
-  undoStack.length = 0; redoStack.length = 0; dirty = false;
+  undoStack.length = 0; redoStack.length = 0; ocrById.clear(); dirty = false;
   refresh();
 }
 async function openDoc(id) {
@@ -1180,7 +1199,8 @@ async function importFiles(files) {
   const added = [];
   for (const f of files) {
     try {
-      const probe = await pdfjs.getDocument({ data: f.bytes.slice(), ...PDFJS_OPTS }).promise; probe.destroy();
+      const probe = pdfjs.getDocument({ data: f.bytes.slice(), ...PDFJS_OPTS });
+      try { await probe.promise; } finally { probe.destroy(); }
       added.push(await api.lib.create(f.name, f.bytes));
     } catch (e) { libStatus(describeLoadError(e, f.name), 'err'); }
   }
@@ -1263,7 +1283,7 @@ api.onClosing(async () => {
 });
 
 // Handles for the end-to-end test (test/e2e.mjs); only present when started with VALDOTPDF_TEST=1.
-if (api.isTest) window.__pd = { S, buildPdf, importFiles, appendFile, openDoc, saveNow, pageLines, pageFields, msg: () => $('#msg').textContent, undoCount: () => undoStack.length };
+if (api.isTest) window.__pd = { S, buildPdf, importFiles, appendFile, openDoc, saveNow, pageLines, pageFields, msg: () => $('#msg').textContent, undoCount: () => undoStack.length, snap, docId: () => DOC && DOC.id };
 
 renderSwatches();
 showView('lib');
