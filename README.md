@@ -12,7 +12,7 @@ A Windows desktop PDF viewer and editor.
 
 ## Install
 
-Download `ValdotPDF Setup <version>.exe` from the [Releases page](https://github.com/felicidad126/ValdotPDF/releases) and run it. It installs for the current user (no admin rights needed) and lets you choose the folder. If the installer is not code-signed, Windows SmartScreen may warn the first time: choose **More info → Run anyway**.
+Download `ValdotPDF-Setup-<version>.exe` from the [Releases page](https://github.com/felicidad126/ValdotPDF/releases) and run it. It installs for the current user (no admin rights needed) and lets you choose the folder. If the installer is not code-signed, Windows SmartScreen may warn the first time: choose **More info → Run anyway**.
 
 To update, run the newer installer; your library is kept. Once a day ValdotPDF asks GitHub whether a newer release exists (no personal data is sent) and offers to open the download page. Switch this off, or check by hand, in the **Help** menu (press Alt to show the menu bar).
 
@@ -48,7 +48,7 @@ npm run e2e
 npm run dist
 ```
 
-The installer is written to `dist\ValdotPDF Setup <version>.exe`.
+The installer is written to `dist\ValdotPDF-Setup-<version>.exe`.
 
 ### Code signing
 
@@ -60,7 +60,7 @@ $env:CSC_KEY_PASSWORD = "<certificate password>"
 npm run dist
 ```
 
-`build/afterPack.js` signs `ValdotPDF.exe` with `signtool.exe` (from `SIGNTOOL_PATH`, the Windows SDK, or electron-builder's download); electron-builder signs the installer and uninstaller. Signatures are timestamped; `SIGN_TIMESTAMP_URL` changes the server. Check the result with `Get-AuthenticodeSignature "dist\ValdotPDF Setup <version>.exe"`. Without Windows Developer Mode, electron-builder prints "Cannot create symbolic link" errors while unpacking its signing tools; they concern macOS files only and the signing still completes.
+`build/afterPack.js` signs `ValdotPDF.exe` with `signtool.exe` (from `SIGNTOOL_PATH`, the Windows SDK, or electron-builder's download); electron-builder signs the installer and uninstaller. Signatures are timestamped; `SIGN_TIMESTAMP_URL` changes the server. Check the result with `Get-AuthenticodeSignature "dist\ValdotPDF-Setup-<version>.exe"`. Without Windows Developer Mode, electron-builder prints "Cannot create symbolic link" errors while unpacking its signing tools; they concern macOS files only and the signing still completes.
 
 ### Releasing
 
