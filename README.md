@@ -1,81 +1,132 @@
+<div align="center">
+
+<img src="build/icon-256.png" alt="ValdotPDF icon" width="96" height="96">
+
 # ValdotPDF
 
-A Windows desktop PDF viewer and editor.
+**A Windows desktop PDF viewer and editor with a document library, true redaction, text editing and OCR.**
 
-- **Library**: every PDF you add is copied into the library; markups and page changes save automatically. Originals on disk are never changed.
-- **Markup**: text, highlight, box, freehand pen, white-out, images, drawn signatures. Undo/redo.
-- **Pages**: rotate, reorder, delete, insert blank pages, append another PDF.
-- **Redact**: boxes drawn with the Redact tool permanently remove the text, drawings and image pixels underneath when you export (MuPDF).
-- **Fill in forms**: a PDF's own form fields (text, multi-line, checkboxes, radio buttons, dropdowns) appear as input boxes on the page. Values save with the document; on export they are written into the fields and the form is flattened, so the values become part of the page. If a form can't be flattened, the values are drawn onto the page instead.
-- **Edit text** (E): click a line of the PDF's own text to change it, e.g. a price, date or name. The editor matches its position, size, colour and font style (sans, serif or monospace; bold, italic). On export, only the old text under the line is removed (backgrounds, table lines and images stay), then the new text is written in the matching standard PDF font. The editor draws pages that have edits with the same engine as the export, so the old words are already gone on screen and backgrounds, gradients and lines look exactly as they will in the exported file. Each line is edited on its own; text doesn't reflow like in Word. Pages with edited text can't be rotated until the edits are removed.
-- **Make searchable**: OCR for scanned pages (Tesseract, English). The recognized text is searchable in the app and is embedded as an invisible text layer in the exported PDF.
+[![Latest release](https://img.shields.io/github/v/release/felicidad126/ValdotPDF?label=download)](https://github.com/felicidad126/ValdotPDF/releases/latest)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6)
+![Electron](https://img.shields.io/badge/Electron-33-47848F)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](#license)
 
-## Install
+</div>
 
-Run `dist\ValdotPDF Setup 1.2.1.exe`. It installs for the current user (no admin rights needed) and lets you choose the folder. The installer is not code-signed, so Windows SmartScreen may warn the first time: choose **More info → Run anyway**.
+---
 
-## Requirements for building
+## Download
+
+Get the latest installer from the **[Releases page](https://github.com/felicidad126/ValdotPDF/releases/latest)** and run it.
+
+- Installs for the current user: no admin rights needed, and you choose the folder.
+- The installer is not code-signed, so Windows SmartScreen may warn the first time. Choose **More info → Run anyway**.
+
+## Features
+
+| | |
+|---|---|
+| **Library** | Every PDF you add is copied into the library. Markups and page changes save automatically, and the originals on disk are never changed. |
+| **Markup** | Text, highlight, box, freehand pen, white-out, images and drawn signatures, with undo/redo. |
+| **Pages** | Rotate, reorder, delete, insert blank pages, or append another PDF. |
+| **Redact** | Boxes drawn with the Redact tool permanently remove the text, drawings and image pixels underneath on export (MuPDF). |
+| **Fill in forms** | Text, multi-line, checkbox, radio and dropdown fields become input boxes on the page. On export the values are written into the fields and the form is flattened. |
+| **Edit text** (`E`) | Click a line of the PDF's own text to change it, such as a price, date or name. Position, size, colour and font style are matched. |
+| **Make searchable** | OCR for scanned pages (Tesseract, English). The recognised text is searchable in the app and embedded as an invisible text layer in the exported PDF. |
+
+<details>
+<summary><b>How text editing works</b></summary>
+
+The editor matches the line's position, size, colour and font style (sans, serif or monospace; bold, italic). On export only the old text under the line is removed, so backgrounds, table lines and images stay. The new text is then written in the matching standard PDF font.
+
+Pages with edits are drawn with the same engine as the export, so what you see on screen matches the exported file. Each line is edited on its own: text doesn't reflow like in Word. Pages with edited text can't be rotated until the edits are removed.
+
+If a form can't be flattened, its values are drawn onto the page instead.
+
+</details>
+
+## Building from source
+
+### Requirements
 
 - Windows 10 or 11
-- Node.js 20 or newer. A portable Node.js 22 is in `D:\Claude\tools\node`; it is not on the system PATH, so put it there for the current PowerShell window first:
+- [Node.js](https://nodejs.org/) 20 or newer
 
-```
-$env:Path = "D:\Claude\tools\node;$env:Path"
-```
+### Run
 
-## Run from source
-
-```
+```powershell
+git clone https://github.com/felicidad126/ValdotPDF.git
+cd ValdotPDF
 npm install
 npm start
 ```
 
-## Tests
+### Build an installer
 
-```
-npm test
-npm run e2e
-```
-
-- `npm test` checks that redaction really removes text from a PDF, including on a rotated page.
-- `npm run e2e` starts the real app with a throwaway library and drives it: imports a PDF, draws a redaction with the mouse, types text, runs OCR on a scanned page, checks autosave, builds the export and reads its text back. Screenshots and the exported PDF go to `test\output`.
-- `npm run test:full` (about 2 minutes) uses every feature the way a person would: all markup tools, select/move/resize/recolour, Delete and undo/redo, image and signature, rotate/insert/move/delete pages, adding pages, find, zoom, OCR, autosave and reopen, rename, Recycle Bin, migration from Proofdesk, and Export PDF. It then renders the exported PDF and checks the pixels where each markup should be. Rendered pages go to `test\output\full-export-page*.png`. Each run moves one throwaway test document to the Recycle Bin.
-- `npm run test:input` drives the app with genuine mouse and keyboard input (Chromium's own input pipeline, not script events): Text tool create/type/edit/Escape/Ctrl+Enter, tool shortcut keys, drawing by dragging, select and drag, Delete and Ctrl+Z. Script-dispatched events in the other tests can't catch bugs that depend on real clicks and focus; this one can.
-- `npm run test:edit` fills in a form (text, multi-line, checkbox, radio, dropdown) and edits text in a serif line, a bold line on a coloured cell crossed by a line, and on a rotated page, all with genuine input. It then checks the export: new values present, old values gone from the file, the matching fonts used, neighbouring text, backgrounds and lines kept, and the form flattened.
-- To run any of these tests against the packaged app: `$env:VALDOTPDF_EXE = "dist\win-unpacked\ValdotPDF.exe"; npm run test:full`
-
-## Build an installer
-
-```
+```powershell
 npm run dist
 ```
 
-The installer is written to `dist\ValdotPDF Setup 1.2.1.exe`.
+The installer is written to `dist\ValdotPDF Setup <version>.exe`.
 
 The icon is drawn in `build/icon.svg`. After changing it, run `npm run icon` to regenerate `build/icon.ico` and the PNGs. `build/afterPack.js` writes the icon and name into the .exe during the build.
 
+## Tests
+
+| Command | What it checks |
+|---|---|
+| `npm test` | Redaction really removes text from a PDF, including on a rotated page. |
+| `npm run e2e` | Starts the real app with a throwaway library: imports a PDF, redacts with the mouse, types text, runs OCR, checks autosave, then exports and reads the text back. |
+| `npm run test:full` | About 2 minutes. Uses every feature the way a person would, then renders the exported PDF and checks the pixels where each markup should be. Moves one throwaway document to the Recycle Bin per run. |
+| `npm run test:input` | Drives the app with genuine mouse and keyboard input (Chromium's input pipeline, not script events) to catch bugs that depend on real clicks and focus. |
+| `npm run test:edit` | Fills in a form and edits text (serif, bold on a coloured cell, rotated page), then checks the export: new values present, old values gone, fonts matched, form flattened. |
+
+Screenshots and exported PDFs go to `test\output`. To run a test against the packaged app:
+
+```powershell
+$env:VALDOTPDF_EXE = "dist\win-unpacked\ValdotPDF.exe"; npm run test:full
+```
+
 ## Where data is stored
 
-`%APPDATA%\ValdotPDF\library\<document id>\`
-
-Before version 1.1 the app was called Proofdesk and kept its library in `%APPDATA%\proofdesk\library`. On first start, ValdotPDF copies that library across; the old folder is left in place as a backup.
-
-- `sources\0.pdf, 1.pdf …`: the original PDFs (unchanged copies)
-- `state.json`: page order, rotation, markups, OCR text
-- `meta.json`, `thumb.png`: name, dates, preview
+```
+%APPDATA%\ValdotPDF\library\<document id>\
+├── sources\0.pdf, 1.pdf …   original PDFs (unchanged copies)
+├── state.json               page order, rotation, markups, OCR text
+├── meta.json                name and dates
+└── thumb.png                preview
+```
 
 Deleting a document in the app moves its folder to the Recycle Bin.
 
-## Notes
+Before version 1.1 the app was called Proofdesk and kept its library in `%APPDATA%\proofdesk\library`. On first start, ValdotPDF copies that library across and leaves the old folder in place as a backup.
+
+## Project layout
+
+```
+main.js       Electron main process: library storage, dialogs, OCR worker, redaction
+preload.js    the small API the window is allowed to call
+redact.mjs    MuPDF content removal (redaction, and old text under edited lines)
+src/          user interface: pdf.js for viewing, pdf-lib for building the export
+build/        icon sources and build hooks
+test/         automated tests
+```
+
+Inside Electron, tesseract.js tries to download a local language file as if it were a web address, so the app copies the bundled English model into the OCR cache and reads it from disk.
+
+## Known limitations
 
 - White-out only covers content. Use **Redact** when the content must be removed.
 - Text you add uses Helvetica, so characters outside Western European (WinAnsi) are replaced with `?`.
 - Password-protected PDFs need the password removed before adding them.
-- MuPDF is licensed under AGPL-3.0. Using ValdotPDF inside your organization is fine; distributing it to outside parties means offering them the source code, or buying a commercial MuPDF license from Artifex.
+- OCR recognises English only.
 
-## Project layout
+## Built with
 
-- `main.js`: Electron main process (library storage, dialogs, OCR worker, redaction). Inside Electron, tesseract.js tries to download a local language file as if it were a web address, so the app copies the bundled English model into the OCR cache, which is read from disk.
-- `preload.js`: the small API the window is allowed to call
-- `redact.mjs`: MuPDF content removal (redaction, and removing old text under edited lines)
-- `src/`: the user interface (pdf.js for viewing, pdf-lib for building the exported PDF)
+[Electron](https://www.electronjs.org/) · [pdf.js](https://mozilla.github.io/pdf.js/) · [pdf-lib](https://pdf-lib.js.org/) · [MuPDF](https://mupdf.com/) · [Tesseract.js](https://tesseract.projectnaptha.com/)
+
+## License
+
+ValdotPDF is licensed under **AGPL-3.0-or-later**.
+
+It uses MuPDF, which is licensed under AGPL-3.0. Using ValdotPDF inside your organization is fine. Distributing it to outside parties means offering them the source code, or buying a commercial MuPDF license from Artifex.
