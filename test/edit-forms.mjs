@@ -51,7 +51,8 @@ async function makePdf() {
 
 // ---------- app + DevTools ----------
 const exe = process.env.VALDOTPDF_EXE;
-const child = spawn(exe || path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'), exe ? [`--remote-debugging-port=${PORT}`] : [root, `--remote-debugging-port=${PORT}`], {
+// require('electron') gives the Electron binary's path and downloads it first if npm install didn't.
+const child = spawn(exe || createRequire(import.meta.url)('electron'), exe ? [`--remote-debugging-port=${PORT}`] : [root, `--remote-debugging-port=${PORT}`], {
   env: { ...process.env, VALDOTPDF_TEST: '1', VALDOTPDF_USERDATA: tmp, VALDOTPDF_EXPORT_PATH: exportPath }, stdio: 'ignore'
 });
 let url;

@@ -5,6 +5,7 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
 import { pdfText } from '../redact.mjs';
 
@@ -17,7 +18,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // VALDOTPDF_EXE=dist\win-unpacked\ValdotPDF.exe tests the packaged app instead of the source tree.
 const exe = process.env.VALDOTPDF_EXE;
-const child = spawn(exe || path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'), exe ? [`--remote-debugging-port=${PORT}`] : [root, `--remote-debugging-port=${PORT}`], {
+// require('electron') gives the Electron binary's path and downloads it first if npm install didn't.
+const child = spawn(exe || createRequire(import.meta.url)('electron'), exe ? [`--remote-debugging-port=${PORT}`] : [root, `--remote-debugging-port=${PORT}`], {
   env: { ...process.env, VALDOTPDF_USERDATA: appData, VALDOTPDF_TEST: '1' }, stdio: ['ignore', 'pipe', 'pipe']
 });
 let mainLog = '';
