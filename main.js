@@ -245,10 +245,13 @@ handle('ocr:recognize', async png => {
 
 /* ---------- updates ---------- */
 // Asks GitHub for the latest release (a plain request; nothing about the user is sent) and
-// offers to open the download page. Automatic checks run at most once a day and can be
-// switched off in the Help menu.
+// offers to open the download page. The app contacts no server unless the user asks it to:
+// "Check for updates…" does it once, and automatic daily checks run only after the user says
+// yes when first asked (or ticks the option in the Help menu).
+// autoUpdateCheck: null = not asked yet, true/false = the user's answer. (1.3.0 kept a
+// different key, checkUpdates, that was on without asking; it is ignored.)
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
-let settings = { checkUpdates: true, lastUpdateCheck: 0 };
+let settings = { autoUpdateCheck: null, lastUpdateCheck: 0 };
 const saveSettings = () => writeJSON(settingsFile(), settings).catch(e => console.error('Could not save settings:', e));
 async function checkForUpdates(manual) {
   settings.lastUpdateCheck = Date.now(); saveSettings();
@@ -272,6 +275,20 @@ async function checkForUpdates(manual) {
   } else if (manual) {
     dialog.showMessageBox(win, { type: 'info', title: 'Check for updates', message: 'ValdotPDF is up to date.', detail: `Version ${app.getVersion()} is the latest.` });
   }
+}
+function setAutoUpdateCheck(on) {
+  settings.autoUpdateCheck = on; saveSettings(); buildMenu();
+}
+// Asked once, the first time the installed app opens.
+async function askAboutUpdates() {
+  if (!win) return;
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'question', title: 'Updates', buttons: ['Check automatically', 'Don\'t check'], defaultId: 0, cancelId: 1,
+    message: 'Should ValdotPDF check for new versions?',
+    detail: 'Once a day it would ask GitHub whether a newer release exists. Only that request is sent; nothing about you or your documents. You can change this any time in Help > Check for updates automatically.'
+  });
+  setAutoUpdateCheck(response === 0);
+  if (response === 0) checkForUpdates(false);
 }
 
 /* ---------- window ---------- */
@@ -314,7 +331,7 @@ function buildMenu() {
     { label: 'View', submenu: [...(dev ? [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }] : []), { role: 'togglefullscreen' }] },
     { label: 'Help', submenu: [
       { label: 'Check for updates…', click: () => checkForUpdates(true) },
-      { label: 'Check for updates automatically', type: 'checkbox', checked: settings.checkUpdates, click: item => { settings.checkUpdates = item.checked; saveSettings(); } },
+      { label: 'Check for updates automatically', type: 'checkbox', checked: settings.autoUpdateCheck === true, click: item => setAutoUpdateCheck(item.checked) },
       { type: 'separator' },
       { label: 'Source code and licence', click: () => shell.openExternal(SOURCE_URL) },
       { label: 'About ValdotPDF', click: () => dialog.showMessageBox(win, {
@@ -338,8 +355,9 @@ if (!app.requestSingleInstanceLock()) {
     migrateLibrary();
     createWindow();
     sendFiles(pdfArgs(process.argv.slice(1)));
-    if (!TEST && app.isPackaged && settings.checkUpdates && Date.now() - settings.lastUpdateCheck > 24 * 3600 * 1000) {
-      setTimeout(() => checkForUpdates(false), 8000);
+    if (!TEST && app.isPackaged) {
+      if (settings.autoUpdateCheck === null) win.once('ready-to-show', () => setTimeout(askAboutUpdates, 1500));
+      else if (settings.autoUpdateCheck === true && Date.now() - settings.lastUpdateCheck > 24 * 3600 * 1000) setTimeout(() => checkForUpdates(false), 8000);
     }
   });
   app.on('window-all-closed', async () => {
