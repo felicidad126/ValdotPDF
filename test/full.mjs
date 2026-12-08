@@ -36,7 +36,8 @@ const check = (name, ok, detail = '') => { if (!ok) failed++; console.log(`${ok 
 if (fs.existsSync(exportPath)) fs.rmSync(exportPath);
 
 const exe = process.env.VALDOTPDF_EXE;
-const child = spawn(exe || path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'), exe ? [`--remote-debugging-port=${PORT}`] : [root, `--remote-debugging-port=${PORT}`], {
+// require('electron') gives the Electron binary's path and downloads it first if npm install didn't.
+const child = spawn(exe || createRequire(import.meta.url)('electron'), exe ? [`--remote-debugging-port=${PORT}`] : [root, `--remote-debugging-port=${PORT}`], {
   env: { ...process.env, VALDOTPDF_TEST: '1', VALDOTPDF_USERDATA: userData, VALDOTPDF_OLD_LIBRARY: oldLib, VALDOTPDF_EXPORT_PATH: exportPath },
   stdio: ['ignore', 'pipe', 'pipe']
 });

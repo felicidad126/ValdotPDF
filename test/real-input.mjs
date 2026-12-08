@@ -6,6 +6,7 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -18,7 +19,8 @@ let failed = 0;
 const check = (name, ok, detail = '') => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  (' + detail + ')' : ''}`); };
 
 const exe = process.env.VALDOTPDF_EXE;
-const child = spawn(exe || path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe'), exe ? [`--remote-debugging-port=${PORT}`] : [root, `--remote-debugging-port=${PORT}`], {
+// require('electron') gives the Electron binary's path and downloads it first if npm install didn't.
+const child = spawn(exe || createRequire(import.meta.url)('electron'), exe ? [`--remote-debugging-port=${PORT}`] : [root, `--remote-debugging-port=${PORT}`], {
   env: { ...process.env, VALDOTPDF_TEST: '1', VALDOTPDF_USERDATA: tmp }, stdio: 'ignore'
 });
 let url;

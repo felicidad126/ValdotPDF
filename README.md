@@ -22,7 +22,9 @@ Get `ValdotPDF-Setup-<version>.exe` from the **[Releases page](https://github.co
 - Installs for the current user: no admin rights needed, and you choose the folder.
 - If the installer is not code-signed, Windows SmartScreen may warn the first time. Choose **More info → Run anyway**.
 
-**Updating:** run the newer installer; your library is kept. Once a day ValdotPDF asks GitHub whether a newer release exists (no personal data is sent) and offers to open the download page. Switch this off, or check by hand, in the **Help** menu (press `Alt` to show the menu bar).
+**Updating:** run the newer installer; your library is kept. The first time it opens, ValdotPDF asks whether it may check GitHub for new versions once a day; nothing about you or your documents is sent. Change this, or check by hand, in the **Help** menu (press `Alt` to show the menu bar).
+
+**[Code signing policy](CODE_SIGNING_POLICY.md):** how releases are built and signed, who approves them, and what the app sends over the network (only the update check you allow).
 
 ## Features
 
@@ -103,9 +105,10 @@ Without Windows Developer Mode, electron-builder prints "Cannot create symbolic 
 
 ### Releasing
 
-1. Raise `version` in `package.json`, run the tests, then `npm run dist`.
-2. Create a GitHub release tagged `v<version>` and attach the installer. The app's update check compares its own version with the latest release's tag.
-3. The tagged source on GitHub is the published source for that version, as the AGPL requires.
+1. Raise `version` in `package.json` and merge it to `main`.
+2. Push a tag `v<version>` on that commit. The [Build workflow](.github/workflows/build.yml) tests and builds the installer, sends it to SignPath for signing (once set up; approve the request there), and attaches it to a draft GitHub release for the tag.
+3. Write the release notes, link the [Code signing policy](CODE_SIGNING_POLICY.md), and publish the release. The app's update check compares its own version with the latest release's tag.
+4. The tagged source on GitHub is the published source for that version, as the AGPL requires.
 
 ## Tests
 
@@ -127,7 +130,7 @@ $env:VALDOTPDF_EXE = "dist\win-unpacked\ValdotPDF.exe"; npm run test:full
 
 ```
 %APPDATA%\ValdotPDF\
-├── settings.json                automatic update-check setting
+├── settings.json                whether to check for updates automatically
 └── library\<document id>\
     ├── sources\0.pdf, 1.pdf …   original PDFs (unchanged copies)
     ├── state.json               page order, rotation, markups, OCR text
@@ -165,6 +168,10 @@ Inside Electron, tesseract.js tries to download a local language file as if it w
 [Electron](https://www.electronjs.org/) · [PDF.js](https://mozilla.github.io/pdf.js/) · [pdf-lib](https://pdf-lib.js.org/) · [MuPDF](https://mupdf.com/) · [Tesseract.js](https://tesseract.projectnaptha.com/)
 
 Third-party components and their licences are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). See the [Code signing policy](CODE_SIGNING_POLICY.md) for the team roles and the privacy policy.
 
 ## License
 
