@@ -156,8 +156,54 @@ function fieldFontSize(daSize, h, multiLine, value) {
 }
 
 /* ---------- existing text, for Edit text ---------- */
-// Lines of the PDF's own text on a page in displayed-page points, grouped from pdf.js text runs.
+// Lines of text on a page in displayed-page points: the PDF's own text, or, on a page without any
+// (a scan, or one printed with its letters drawn as shapes), the words found by Make searchable.
 async function pageLines(p) {
+  const own = await pdfLines(p);
+  return own.length || !p.ocr ? own : ocrLines(p);
+}
+// OCR words grouped into lines. The old words are shapes or pixels, not text, so an edit on one of
+// these lines hides them under a patch in the background colour (a.ocr) instead of removing them.
+const ocrLineCache = new WeakMap();
+function ocrLines(p) {
+  if (ocrLineCache.has(p.ocr)) return ocrLineCache.get(p.ocr);
+  const mid = a => { const s = [...a].sort((x, y) => x - y); return s[Math.floor((s.length - 1) * 0.5)]; };
+  // rows: words whose heights overlap by more than half; then a row splits where words are far apart
+  const rows = [];
+  for (const w of [...p.ocr].sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2))) {
+    const r = rows.find(r => Math.min(r.y1, w.y + w.h) - Math.max(r.y0, w.y) > Math.min(r.y1 - r.y0, w.h) * 0.5);
+    if (r) { r.ws.push(w); r.y0 = Math.min(r.y0, w.y); r.y1 = Math.max(r.y1, w.y + w.h); }
+    else rows.push({ y0: w.y, y1: w.y + w.h, ws: [w] });
+  }
+  const groups = [];
+  for (const r of rows) {
+    const ws = r.ws.sort((a, b) => a.x - b.x), gap = mid(ws.map(w => w.h)) * 1.6;
+    let g = null;
+    for (const w of ws) {
+      if (g && w.x - g.x1 < gap) { g.ws.push(w); g.x1 = Math.max(g.x1, w.x + w.w); }
+      else groups.push(g = { x1: w.x + w.w, ws: [w] });
+    }
+  }
+  const lines = groups.map(g => {
+    const ws = g.ws;
+    const x0 = ws[0].x, x1 = Math.max(...ws.map(w => w.x + w.w));
+    const top = Math.min(...ws.map(w => w.y)), bottom = Math.max(...ws.map(w => w.y + w.h));
+    const hs = ws.map(w => w.h), tall = hs.filter(h => h >= Math.max(...hs) * 0.5); // not dashes or dots
+    const size = Math.max(4, mid(tall) / 0.75);
+    // most words have no descender, so a lower-middle bottom edge is the baseline
+    const bottoms = ws.map(w => w.y + w.h).sort((a, b) => a - b), base = bottoms[Math.floor((bottoms.length - 1) * 0.4)];
+    return { text: ws.map(w => w.t).join(' '), x0, x1, base, size, font: 'sans', bold: false, italic: false, ocr: true,
+      box: { x: x0 - 1.5, y: top - 1.5, w: x1 - x0 + 3, h: bottom - top + 3 } };
+  });
+  // OCR boxes make sizes jitter from line to line; lines close to the body size get exactly that size
+  if (lines.length) {
+    const body = mid(lines.map(l => l.size));
+    for (const l of lines) if (Math.abs(l.size - body) < body * 0.3) l.size = body;
+  }
+  ocrLineCache.set(p.ocr, lines);
+  return lines;
+}
+async function pdfLines(p) {
   if (p.src < 0) return [];
   const { R } = dims(p), key = `${p.idx}|${R}`, src = S.sources[p.src];
   if (!src.lines[key]) src.lines[key] = (async () => {
@@ -283,13 +329,13 @@ async function paint(n) {
     n.cv.width = off.width; n.cv.height = off.height; n.cv.getContext('2d').drawImage(off, 0, 0);
     n.cleanSig = clean ? sig : '';
     drawOverlay(p, n);
-    if (ED && ED.n === n && ED.a.type === 'edit') ED.ta.style.background = n.cleanSig ? 'transparent' : (ED.a.bg || '#fff');
+    if (ED && ED.n === n && ED.a.type === 'edit') ED.ta.style.background = n.cleanSig && !ED.a.ocr ? 'transparent' : (ED.a.bg || '#fff');
   } catch (e) { console.warn(e); }
 }
 // The text-removal boxes on a page (saved edits plus a line being edited right now).
 function editBoxes(p) {
-  const boxes = p.annots.filter(a => a.type === 'edit').map(a => a.box);
-  if (ED && ED.p === p && ED.a.type === 'edit' && !p.annots.includes(ED.a)) boxes.push(ED.a.box);
+  const boxes = p.annots.filter(a => a.type === 'edit' && !a.ocr).map(a => a.box);
+  if (ED && ED.p === p && ED.a.type === 'edit' && !ED.a.ocr && !p.annots.includes(ED.a)) boxes.push(ED.a.box);
   return boxes;
 }
 const editSig = p => editBoxes(p).map(b => [b.x, b.y, b.w, b.h].map(v => v.toFixed(1)).join(',')).join(';');
@@ -331,7 +377,7 @@ function annotSVG(a, ui, clean) {
       const editing = ED && ED.a.id === id;
       // Where the page isn't drawn with the old words removed yet (thumbnails, or while the
       // preview loads), a patch in the background colour hides them. The export always removes them.
-      const cover = a.type === 'edit' && !clean ? `<rect x="${a.box.x}" y="${a.box.y}" width="${a.box.w}" height="${a.box.h}" fill="${esc(a.bg || '#fff')}"/>` : '';
+      const cover = a.type === 'edit' && (!clean || a.ocr) ? `<rect x="${a.box.x}" y="${a.box.y}" width="${a.box.w}" height="${a.box.h}" fill="${esc(a.bg || '#fff')}"/>` : '';
       if (editing) return a.type === 'edit' ? `<g data-aid="${id}">${cover}</g>` : '';
       const b = textBox(a);
       const spans = a.text.split('\n').map((l, i) => `<tspan x="${a.x}" y="${a.y + a.size * (0.95 + 1.2 * i)}">${esc(l)}</tspan>`).join('');
@@ -705,14 +751,18 @@ async function lineAt(p, x, y) {
 }
 async function editLineAt(n, p, x, y) {
   const line = await lineAt(p, x, y);
-  if (!line) { status('There’s no PDF text here to edit. On a scanned page, run Make searchable first; to add new words, use the Text tool.'); return; }
+  if (!line) {
+    if (!p.ocr && !(await pdfLines(p)).length) status('This page has no real text, only a picture of it (a scan, or printed with its letters drawn as shapes). Run Make searchable to read the words, then click a line to edit it.', '', { label: 'Make searchable', run: runOcr });
+    else status('There’s no PDF text here to edit. To add new words, use the Text tool.');
+    return;
+  }
   const same = p.annots.find(a => a.type === 'edit' && Math.abs(a.box.x - line.box.x) < 0.5 && Math.abs(a.box.y - line.box.y) < 0.5);
   if (same) { openEditor(n, p, same, false); return; }
   const { color, bg } = sampleColors(n, line.box);
   openEditor(n, p, {
     id: nid(), type: 'edit', text: line.text, orig: line.text,
     x: line.x0, y: line.base - line.size * 0.95, size: Math.round(line.size * 100) / 100,
-    font: line.font, bold: line.bold, italic: line.italic, color, bg, box: line.box
+    font: line.font, bold: line.bold, italic: line.italic, color, bg, box: line.box, ...(line.ocr ? { ocr: true } : {})
   }, true);
 }
 function showHover(n, line) {
@@ -1020,7 +1070,10 @@ async function buildPdf() {
     const { P, box } = mapper(page, R);
     if (formFallback.has(p.src)) await drawFormValues(page, p, P, box, font, safe);
     // invisible OCR text layer, so scanned pages can be searched and copied
+    const ocrEdits = p.annots.filter(a => a.type === 'edit' && a.ocr).map(a => a.box);
+    const under = (w, b) => { const cx = w.x + w.w / 2, cy = w.y + w.h / 2; return cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h; };
     if (p.ocr) for (const w of p.ocr) {
+      if (ocrEdits.some(b => under(w, b))) continue; // replaced by an edit
       const t = safe(w.t); const unit = font.widthOfTextAtSize(t, 1); if (!unit) continue;
       const size = clamp(w.w / unit, 1, Math.max(2, w.h * 1.6));
       page.drawText(t, { ...P(w.x, w.y + w.h * 0.8), size, font, opacity: 0, rotate: degrees(R) });
@@ -1030,6 +1083,7 @@ async function buildPdf() {
       if (a.type === 'hl') page.drawRectangle({ ...box(a.x, a.y, a.w, a.h), color: hexRgb(a.color), opacity: 0.38, blendMode: BlendMode.Multiply });
       else if (a.type === 'cover') page.drawRectangle({ ...box(a.x, a.y, a.w, a.h), color: PDFLib.rgb(1, 1, 1) });
       else if (a.type === 'redact') rects.push([a.x, a.y, a.x + a.w, a.y + a.h]);
+      else if (a.type === 'edit' && a.ocr) { page.drawRectangle({ ...box(a.box.x, a.box.y, a.box.w, a.box.h), color: hexRgb(a.bg || '#ffffff') }); edits.push({ pi, a }); }
       else if (a.type === 'edit') { textOnly.push([a.box.x, a.box.y, a.box.x + a.box.w, a.box.y + a.box.h]); edits.push({ pi, a }); }
       else if (a.type === 'rect') page.drawRectangle({ ...box(a.x, a.y, a.w, a.h), borderColor: hexRgb(a.color), borderWidth: a.width });
       else if (a.type === 'ink') {
