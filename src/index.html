@@ -122,6 +122,8 @@
 </div>
 
 <script src="../node_modules/pdf-lib/dist/pdf-lib.min.js"></script>
+<!-- fontkit lets pdf-lib embed the installed font matched to an edited OCR'd line -->
+<script src="../node_modules/@pdf-lib/fontkit/dist/fontkit.umd.min.js"></script>
 <!-- pdf.js ships only as a module; it sets window.pdfjsLib. Modules run in order, so app.js runs after it. -->
 <script type="module" src="../node_modules/pdfjs-dist/build/pdf.min.mjs"></script>
 <script type="module" src="app.js"></script>

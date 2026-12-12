@@ -243,6 +243,28 @@ handle('ocr:recognize', async png => {
   return (data.words || []).map(w => ({ t: w.text, c: w.confidence, b: [w.bbox.x0, w.bbox.y0, w.bbox.x1, w.bbox.y1] }));
 });
 
+/* ---------- system fonts, to match the look of OCR'd text ---------- */
+// Files of each family: regular, bold, italic, bold italic. Only these names are ever read.
+const SYS_FONTS = {
+  'Segoe UI': ['segoeui.ttf', 'segoeuib.ttf', 'segoeuii.ttf', 'segoeuiz.ttf'],
+  'Calibri': ['calibri.ttf', 'calibrib.ttf', 'calibrii.ttf', 'calibriz.ttf'],
+  'Arial': ['arial.ttf', 'arialbd.ttf', 'ariali.ttf', 'arialbi.ttf'],
+  'Verdana': ['verdana.ttf', 'verdanab.ttf', 'verdanai.ttf', 'verdanaz.ttf'],
+  'Tahoma': ['tahoma.ttf', 'tahomabd.ttf', 'tahoma.ttf', 'tahomabd.ttf'],
+  'Times New Roman': ['times.ttf', 'timesbd.ttf', 'timesi.ttf', 'timesbi.ttf'],
+  'Georgia': ['georgia.ttf', 'georgiab.ttf', 'georgiai.ttf', 'georgiaz.ttf'],
+  'Consolas': ['consola.ttf', 'consolab.ttf', 'consolai.ttf', 'consolaz.ttf'],
+  'Courier New': ['cour.ttf', 'courbd.ttf', 'couri.ttf', 'courbi.ttf']
+};
+const fontDirs = () => [path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts'), path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'Windows', 'Fonts')];
+const fontFile = name => fontDirs().map(d => path.join(d, name)).find(f => fss.existsSync(f)) || null;
+handle('fonts:list', () => Object.keys(SYS_FONTS).filter(f => fontFile(SYS_FONTS[f][0])));
+handle('fonts:read', async ({ family, bold, italic } = {}) => {
+  if (!Object.hasOwn(SYS_FONTS, family)) throw new Error('Unknown font');
+  const f = fontFile(SYS_FONTS[family][(bold ? 1 : 0) + (italic ? 2 : 0)]);
+  return f ? new Uint8Array(await fs.readFile(f)) : null;
+});
+
 /* ---------- updates ---------- */
 // Asks GitHub for the latest release (a plain request; nothing about the user is sent) and
 // offers to open the download page. The app contacts no server unless the user asks it to:
