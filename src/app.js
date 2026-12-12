@@ -33,7 +33,8 @@ function dims(p) { const b = base(p); const R = (((b.rot + p.rot) % 360) + 360) 
 const mctx = document.createElement('canvas').getContext('2d');
 // Fonts for added and edited text: the PDF standard fonts, shown on screen with their usual stand-ins.
 const FONT_CSS = { sans: 'Helvetica, Arial, sans-serif', serif: '"Times New Roman", Times, serif', mono: '"Courier New", Courier, monospace' };
-const fontCss = a => `${a.italic ? 'italic ' : ''}${a.bold ? 'bold ' : ''}${a.size}px ${FONT_CSS[a.font || 'sans']}`;
+// a.face: an installed font matched to an OCR'd line (one of the names main.js knows)
+const fontCss = a => `${a.italic ? 'italic ' : ''}${a.bold ? 'bold ' : ''}${a.size}px ${a.face ? `"${a.face}", ` : ''}${FONT_CSS[a.font || 'sans']}`;
 function textBox(a) {
   const lines = a.text.split('\n'); mctx.font = fontCss(a);
   return { x: a.x, y: a.y, w: Math.max(4, ...lines.map(l => mctx.measureText(l).width)), h: lines.length * a.size * 1.2 };
@@ -156,8 +157,191 @@ function fieldFontSize(daSize, h, multiLine, value) {
 }
 
 /* ---------- existing text, for Edit text ---------- */
-// Lines of the PDF's own text on a page in displayed-page points, grouped from pdf.js text runs.
+// Lines of text on a page in displayed-page points: the PDF's own text, or, on a page without any
+// (a scan, or one printed with its letters drawn as shapes), the words found by Make searchable.
 async function pageLines(p) {
+  const own = await pdfLines(p);
+  return own.length || !p.ocr ? own : ocrLines(p);
+}
+// OCR words grouped into lines. The old words are shapes or pixels, not text, so an edit on one of
+// these lines hides them under a patch in the background colour (a.ocr) instead of removing them.
+const ocrLineCache = new WeakMap();
+function ocrLines(p) {
+  if (ocrLineCache.has(p.ocr)) return ocrLineCache.get(p.ocr);
+  const mid = a => { const s = [...a].sort((x, y) => x - y); return s[Math.floor((s.length - 1) * 0.5)]; };
+  // rows: words whose heights overlap by more than half; then a row splits where words are far apart
+  const rows = [];
+  for (const w of [...p.ocr].sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2))) {
+    const r = rows.find(r => Math.min(r.y1, w.y + w.h) - Math.max(r.y0, w.y) > Math.min(r.y1 - r.y0, w.h) * 0.5);
+    if (r) { r.ws.push(w); r.y0 = Math.min(r.y0, w.y); r.y1 = Math.max(r.y1, w.y + w.h); }
+    else rows.push({ y0: w.y, y1: w.y + w.h, ws: [w] });
+  }
+  const groups = [];
+  for (const r of rows) {
+    const ws = r.ws.sort((a, b) => a.x - b.x), gap = mid(ws.map(w => w.h)) * 1.6;
+    let g = null;
+    for (const w of ws) {
+      if (g && w.x - g.x1 < gap) { g.ws.push(w); g.x1 = Math.max(g.x1, w.x + w.w); }
+      else groups.push(g = { x1: w.x + w.w, ws: [w] });
+    }
+  }
+  const lines = groups.map(g => {
+    const ws = g.ws;
+    const x0 = ws[0].x, x1 = Math.max(...ws.map(w => w.x + w.w));
+    const top = Math.min(...ws.map(w => w.y)), bottom = Math.max(...ws.map(w => w.y + w.h));
+    const hs = ws.map(w => w.h), tall = hs.filter(h => h >= Math.max(...hs) * 0.5); // not dashes or dots
+    const size = Math.max(4, mid(tall) / 0.75);
+    // most words have no descender, so a lower-middle bottom edge is the baseline
+    const bottoms = ws.map(w => w.y + w.h).sort((a, b) => a - b), base = bottoms[Math.floor((bottoms.length - 1) * 0.4)];
+    return { text: ws.map(w => w.t).join(' '), x0, x1, base, size, font: 'sans', bold: false, italic: false, ocr: true,
+      words: ws.map(({ t, x, y, w, h }) => ({ t, x, y, w, h })),
+      box: { x: x0 - 1.5, y: top - 1.5, w: x1 - x0 + 3, h: bottom - top + 3 } };
+  });
+  // OCR boxes make sizes jitter from line to line; lines close to the body size get exactly that size
+  if (lines.length) {
+    const body = mid(lines.map(l => l.size));
+    for (const l of lines) if (Math.abs(l.size - body) < body * 0.3) l.size = body;
+  }
+  ocrLineCache.set(p.ocr, lines);
+  return lines;
+}
+/* ---------- matching the look of an OCR'd line ---------- */
+// The lettering is only pixels or shapes, so the font is found by drawing each word in every
+// installed candidate font and comparing its outline with the word on the page.
+let sysFonts = null;
+const sysFontList = () => sysFonts || (sysFonts = api.fonts().catch(() => []));
+const GW = 64, GH = 20, R0 = 48; // comparison grid, and the size candidates are drawn at
+const HI = 300 / 72; // the page is drawn at 300 dpi to compare against
+let hiPage = null; // { key, cv }: the last page drawn for it
+const inkCv = document.createElement('canvas'), inkCtx = inkCv.getContext('2d', { willReadFrequently: true });
+// Ink of a pixel region as a GW×GH grid cropped to the ink's own bounds (null if there is none).
+function inkGrid(data, w, h, dark) {
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  const ink = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    if (dark(data[i] * 0.3 + data[i + 1] * 0.59 + data[i + 2] * 0.11)) { ink[y * w + x] = 1; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  if (x1 < 0) return null;
+  let count = 0; for (let i = 0; i < ink.length; i++) count += ink[i];
+  const bw = x1 - x0 + 1, bh = y1 - y0 + 1, grid = new Uint8Array(GW * GH);
+  for (let gy = 0; gy < GH; gy++) for (let gx = 0; gx < GW; gx++) {
+    const sx0 = x0 + Math.floor(gx * bw / GW), sx1 = x0 + Math.max(Math.floor(gx * bw / GW) + 1, Math.floor((gx + 1) * bw / GW));
+    const sy0 = y0 + Math.floor(gy * bh / GH), sy1 = y0 + Math.max(Math.floor(gy * bh / GH) + 1, Math.floor((gy + 1) * bh / GH));
+    let n = 0, t = 0;
+    for (let y = sy0; y < sy1; y++) for (let x = sx0; x < sx1; x++) { t++; n += ink[y * w + x]; }
+    grid[gy * GW + gx] = n * 3 >= t ? 1 : 0;
+  }
+  return { grid, x0, y0, bw, bh, density: count / ((x1 - x0 + 1) * (y1 - y0 + 1)) };
+}
+// A word drawn in a candidate font: its ink grid and where its ink sits relative to the pen.
+const candCache = new Map();
+function candidate(text, face, bold) {
+  const key = `${face}|${bold}|${text}`;
+  if (candCache.has(key)) return candCache.get(key);
+  inkCtx.font = `${bold ? 'bold ' : ''}${R0}px "${face}"`;
+  const m = inkCtx.measureText(text), pad = 8;
+  const w = Math.ceil(m.actualBoundingBoxLeft + m.actualBoundingBoxRight) + pad * 2, h = Math.ceil(R0 * 1.6);
+  inkCv.width = Math.max(4, w); inkCv.height = h;
+  inkCtx.fillStyle = '#fff'; inkCtx.fillRect(0, 0, inkCv.width, h);
+  inkCtx.font = `${bold ? 'bold ' : ''}${R0}px "${face}"`; inkCtx.fillStyle = '#000';
+  const penX = pad + m.actualBoundingBoxLeft, baseY = Math.round(R0 * 1.15);
+  inkCtx.fillText(text, penX, baseY);
+  const g = inkGrid(inkCtx.getImageData(0, 0, inkCv.width, h).data, inkCv.width, h, l => l < 128);
+  const c = g && { grid: g.grid, w: g.bw, h: g.bh, left: g.x0 - penX, descent: g.y0 + g.bh - baseY, density: g.density };
+  if (candCache.size > 4000) candCache.clear();
+  candCache.set(key, c);
+  return c;
+}
+function gridScore(a, b) {
+  let inter = 0, union = 0;
+  for (let i = 0; i < a.length; i++) { inter += a[i] & b[i]; union += a[i] | b[i]; }
+  return union ? inter / union : 0;
+}
+// Font, size, baseline and per-word weight of an OCR'd line, from the page drawn at 300 dpi.
+async function matchLook(p, line, color, bg) {
+  const faces = await sysFontList();
+  if (!faces.length) return null;
+  const key = `${p.id}|${p.src}|${p.idx}|${dims(p).R}`;
+  if (!hiPage || hiPage.key !== key) { const cv = await renderTo(p, HI, {}); if (!cv) return null; hiPage = { key, cv }; }
+  const n = { cv: hiPage.cv }, k = HI; // canvas pixels per point
+  const lum = h => { const v = parseInt(h.slice(1), 16); return ((v >> 16) & 255) * 0.3 + ((v >> 8) & 255) * 0.59 + (v & 255) * 0.11; };
+  const mid = (lum(color) + lum(bg)) / 2, darkText = lum(color) < lum(bg);
+  const dark = l => darkText ? l < mid : l > mid;
+  const ctx = n.cv.getContext('2d', { willReadFrequently: true });
+  const words = line.words.map(w => {
+    const x = Math.max(0, Math.floor((w.x - 1) * k)), y = Math.max(0, Math.floor((w.y - 1) * k));
+    const ww = Math.min(n.cv.width - x, Math.ceil((w.w + 2) * k)), hh = Math.min(n.cv.height - y, Math.ceil((w.h + 2) * k));
+    const g = ww > 2 && hh > 2 ? inkGrid(ctx.getImageData(x, y, ww, hh).data, ww, hh, dark) : null;
+    // ink bounds in points
+    return { ...w, g: g && { grid: g.grid, density: g.density, x: (x + g.x0) / k, y: (y + g.y0) / k, w: g.bw / k, h: g.bh / k } };
+  });
+  const usable = words.filter(w => w.g && w.g.w * k >= 6 && (w.t.match(/[\p{L}\p{N}]/gu) || []).length >= 2);
+  if (!usable.length) return null;
+  const fit = (w, c) => gridScore(w.g.grid, c.grid) - 0.6 * Math.abs(Math.log((w.g.h / w.g.w) / (c.h / c.w)));
+  let best = null;
+  for (const face of faces) {
+    let total = 0;
+    for (const w of usable) {
+      const r = candidate(w.t, face, false), b = candidate(w.t, face, true);
+      total += Math.max(r ? fit(w, r) : -1, b ? fit(w, b) : -1);
+    }
+    if (!best || total > best.total) best = { face, total };
+  }
+  const face = best.face, sizes = [], bases = [];
+  const out = words.map(w => {
+    let b = false, x = w.x;
+    if (w.g && usable.includes(w)) {
+      const r = candidate(w.t, face, false), bo = candidate(w.t, face, true);
+      // bold or regular: whichever has strokes as thick (ink as dense) as the word on the page
+      b = !!(bo && (!r || Math.abs(w.g.density - bo.density) < Math.abs(w.g.density - r.density)));
+      const c = b ? bo : r;
+      if (c) {
+        const size = w.g.w / c.w * R0;
+        sizes.push(size); bases.push(w.g.y + w.g.h - c.descent * size / R0);
+        x = w.g.x - c.left * size / R0; // where the pen starts, so new words line up with the old
+      }
+    }
+    return { t: w.t, x, y: w.y, w: w.w + w.x - x, h: w.h, b };
+  });
+  if (!sizes.length) return null;
+  const med = a => [...a].sort((x, y) => x - y)[Math.floor((a.length - 1) / 2)];
+  return { face, size: Math.round(med(sizes) * 100) / 100, base: med(bases), words: out };
+}
+// What an edit of an OCR'd line does to the page. Only the words that changed are covered and
+// written again, so the rest of the line keeps the page's own lettering. The words after the
+// change are written again too when the new words don't fit the gap they leave.
+function ocrPlan(a) {
+  const W = a.words, O = W.map(w => w.t), N = a.text.split(/\s+/).filter(Boolean);
+  let k = 0; while (k < O.length && k < N.length && O[k] === N[k]) k++;
+  let m0 = 0; while (m0 < O.length - k && m0 < N.length - k && O[O.length - 1 - m0] === N[N.length - 1 - m0]) m0++;
+  const base = a.y + a.size * 0.95;
+  const width = (t, b) => { mctx.font = fontCss({ ...a, bold: b }); return mctx.measureText(t).width; };
+  const sp = width(' ', false);
+  const changed = W.slice(k, W.length - m0);
+  const style = changed.length ? changed.filter(w => w.b).length * 2 > changed.length : !!(W[k - 1] || W[k] || {}).b;
+  const make = m => {
+    const old = W.slice(k, W.length - m);
+    const runs = N.slice(k, N.length - m).map(t => ({ t, b: style }));
+    const x = old.length ? old[0].x : k ? W[k - 1].x + W[k - 1].w + sp : W[0].x;
+    const w = runs.reduce((s, r, i) => s + width(r.t, r.b) + (i ? sp : 0), 0);
+    const oldW = old.length ? old[old.length - 1].x + old[old.length - 1].w - x : 0;
+    const room = m ? W[W.length - m].x - sp - x : Infinity;
+    return { old, runs, x, w, oldW, room, m };
+  };
+  let p = make(m0);
+  if (p.m && (p.w > p.room || p.oldW - p.w > sp * 2.5)) {
+    p = make(0);
+    // the kept words keep their own weight when written again
+    const tail = W.slice(W.length - m0);
+    tail.forEach((w, i) => { p.runs[p.runs.length - m0 + i].b = w.b; });
+  }
+  if (!p.runs.length && !p.old.length) return { cover: null, x: p.x, base, runs: [] };
+  const top = a.box.y, bottom = a.box.y + a.box.h;
+  const cover = p.old.length ? { x: p.x - 1.5, y: top, w: p.oldW + 3, h: bottom - top } : null;
+  return { cover, x: p.x, base, runs: p.runs };
+}
+async function pdfLines(p) {
   if (p.src < 0) return [];
   const { R } = dims(p), key = `${p.idx}|${R}`, src = S.sources[p.src];
   if (!src.lines[key]) src.lines[key] = (async () => {
@@ -283,13 +467,13 @@ async function paint(n) {
     n.cv.width = off.width; n.cv.height = off.height; n.cv.getContext('2d').drawImage(off, 0, 0);
     n.cleanSig = clean ? sig : '';
     drawOverlay(p, n);
-    if (ED && ED.n === n && ED.a.type === 'edit') ED.ta.style.background = n.cleanSig ? 'transparent' : (ED.a.bg || '#fff');
+    if (ED && ED.n === n && ED.a.type === 'edit') ED.ta.style.background = n.cleanSig && !ED.a.ocr ? 'transparent' : (ED.a.bg || '#fff');
   } catch (e) { console.warn(e); }
 }
 // The text-removal boxes on a page (saved edits plus a line being edited right now).
 function editBoxes(p) {
-  const boxes = p.annots.filter(a => a.type === 'edit').map(a => a.box);
-  if (ED && ED.p === p && ED.a.type === 'edit' && !p.annots.includes(ED.a)) boxes.push(ED.a.box);
+  const boxes = p.annots.filter(a => a.type === 'edit' && !a.ocr).map(a => a.box);
+  if (ED && ED.p === p && ED.a.type === 'edit' && !ED.a.ocr && !p.annots.includes(ED.a)) boxes.push(ED.a.box);
   return boxes;
 }
 const editSig = p => editBoxes(p).map(b => [b.x, b.y, b.w, b.h].map(v => v.toFixed(1)).join(',')).join(';');
@@ -331,8 +515,14 @@ function annotSVG(a, ui, clean) {
       const editing = ED && ED.a.id === id;
       // Where the page isn't drawn with the old words removed yet (thumbnails, or while the
       // preview loads), a patch in the background colour hides them. The export always removes them.
-      const cover = a.type === 'edit' && !clean ? `<rect x="${a.box.x}" y="${a.box.y}" width="${a.box.w}" height="${a.box.h}" fill="${esc(a.bg || '#fff')}"/>` : '';
+      const cover = a.type === 'edit' && (!clean || a.ocr) ? `<rect x="${a.box.x}" y="${a.box.y}" width="${a.box.w}" height="${a.box.h}" fill="${esc(a.bg || '#fff')}"/>` : '';
       if (editing) return a.type === 'edit' ? `<g data-aid="${id}">${cover}</g>` : '';
+      if (a.type === 'edit' && a.ocr && a.words) {
+        const pl = ocrPlan(a), bx = a.box;
+        const patch = pl.cover ? `<rect x="${pl.cover.x}" y="${pl.cover.y}" width="${pl.cover.w}" height="${pl.cover.h}" fill="${esc(a.bg || '#fff')}"/>` : '';
+        const spans = pl.runs.map((r, i) => `<tspan${i ? '' : ` x="${pl.x}" y="${pl.base}"`}${r.b ? ' font-weight="bold"' : ''}>${i ? ' ' : ''}${esc(r.t)}</tspan>`).join('');
+        return `<g data-aid="${id}">${patch}<rect x="${bx.x}" y="${bx.y}" width="${bx.w}" height="${bx.h}" fill="transparent"/><text fill="${c}" style="white-space:pre;font:${esc(fontCss({ ...a, bold: false }))}">${spans}</text></g>`;
+      }
       const b = textBox(a);
       const spans = a.text.split('\n').map((l, i) => `<tspan x="${a.x}" y="${a.y + a.size * (0.95 + 1.2 * i)}">${esc(l)}</tspan>`).join('');
       const style = `white-space:pre;font:${esc(fontCss(a))}`;
@@ -705,14 +895,24 @@ async function lineAt(p, x, y) {
 }
 async function editLineAt(n, p, x, y) {
   const line = await lineAt(p, x, y);
-  if (!line) { status('There’s no PDF text here to edit. On a scanned page, run Make searchable first; to add new words, use the Text tool.'); return; }
+  if (!line) {
+    if (!p.ocr && !(await pdfLines(p)).length) status('This page has no real text, only a picture of it (a scan, or printed with its letters drawn as shapes). Run Make searchable to read the words, then click a line to edit it.', '', { label: 'Make searchable', run: runOcr });
+    else status('There’s no PDF text here to edit. To add new words, use the Text tool.');
+    return;
+  }
   const same = p.annots.find(a => a.type === 'edit' && Math.abs(a.box.x - line.box.x) < 0.5 && Math.abs(a.box.y - line.box.y) < 0.5);
   if (same) { openEditor(n, p, same, false); return; }
   const { color, bg } = sampleColors(n, line.box);
+  let look = null;
+  if (line.ocr) { try { look = await matchLook(p, line, color, bg); } catch (e) { console.warn('Could not match the font:', e); } }
+  if (ED || S.tool !== 'edit') return; // the user moved on while the font was being matched
+  const size = look ? look.size : Math.round(line.size * 100) / 100, base = look ? look.base : line.base;
   openEditor(n, p, {
     id: nid(), type: 'edit', text: line.text, orig: line.text,
-    x: line.x0, y: line.base - line.size * 0.95, size: Math.round(line.size * 100) / 100,
-    font: line.font, bold: line.bold, italic: line.italic, color, bg, box: line.box
+    x: line.x0, y: base - size * 0.95, size,
+    font: line.font, bold: look ? look.words.filter(w => w.b).length * 2 > look.words.length : line.bold, italic: line.italic, color, bg, box: line.box,
+    ...(line.ocr ? { ocr: true, words: look ? look.words : line.words.map(w => ({ ...w, b: false })) } : {}),
+    ...(look ? { face: look.face } : {})
   }, true);
 }
 function showHover(n, line) {
@@ -1020,7 +1220,12 @@ async function buildPdf() {
     const { P, box } = mapper(page, R);
     if (formFallback.has(p.src)) await drawFormValues(page, p, P, box, font, safe);
     // invisible OCR text layer, so scanned pages can be searched and copied
+    // what an edit of an OCR'd line covers (older edits without word boxes cover the whole line)
+    const ocrCover = a => a.words ? ocrPlan(a).cover : a.box;
+    const ocrEdits = p.annots.filter(a => a.type === 'edit' && a.ocr).map(ocrCover).filter(Boolean);
+    const under = (w, b) => { const cx = w.x + w.w / 2, cy = w.y + w.h / 2; return cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h; };
     if (p.ocr) for (const w of p.ocr) {
+      if (ocrEdits.some(b => under(w, b))) continue; // replaced by an edit
       const t = safe(w.t); const unit = font.widthOfTextAtSize(t, 1); if (!unit) continue;
       const size = clamp(w.w / unit, 1, Math.max(2, w.h * 1.6));
       page.drawText(t, { ...P(w.x, w.y + w.h * 0.8), size, font, opacity: 0, rotate: degrees(R) });
@@ -1030,6 +1235,11 @@ async function buildPdf() {
       if (a.type === 'hl') page.drawRectangle({ ...box(a.x, a.y, a.w, a.h), color: hexRgb(a.color), opacity: 0.38, blendMode: BlendMode.Multiply });
       else if (a.type === 'cover') page.drawRectangle({ ...box(a.x, a.y, a.w, a.h), color: PDFLib.rgb(1, 1, 1) });
       else if (a.type === 'redact') rects.push([a.x, a.y, a.x + a.w, a.y + a.h]);
+      else if (a.type === 'edit' && a.ocr) {
+        const cv = ocrCover(a);
+        if (cv) page.drawRectangle({ ...box(cv.x, cv.y, cv.w, cv.h), color: hexRgb(a.bg || '#ffffff') });
+        edits.push({ pi, a });
+      }
       else if (a.type === 'edit') { textOnly.push([a.box.x, a.box.y, a.box.x + a.box.w, a.box.y + a.box.h]); edits.push({ pi, a }); }
       else if (a.type === 'rect') page.drawRectangle({ ...box(a.x, a.y, a.w, a.h), borderColor: hexRgb(a.color), borderWidth: a.width });
       else if (a.type === 'ink') {
@@ -1055,12 +1265,38 @@ async function drawEdits(bytes, edits) {
   const { PDFDocument, StandardFonts, degrees } = PDFLib;
   const doc = await PDFDocument.load(bytes);
   const pages = doc.getPages(), fonts = {};
-  for (const { pi, a } of edits) {
-    if (!a.text) continue;
-    const page = pages[pi], R = ((page.getRotation().angle % 360) + 360) % 360, { P } = mapper(page, R);
+  // an installed font matched to an OCR'd line, embedded (only the letters used); null if it can't be
+  const sysFont = async (face, bold) => {
+    const key = `${face}|${bold}`;
+    if (!(key in fonts)) {
+      fonts[key] = null;
+      try {
+        const bytes = window.fontkit && await api.readFont(face, bold, false);
+        if (bytes) { if (!doc.fontkit) doc.registerFontkit(window.fontkit); const f = await doc.embedFont(bytes, { subset: true }); fonts[key] = { f, safe: s => s }; }
+      } catch (e) { console.warn(`Could not embed ${face}:`, e); }
+    }
+    return fonts[key];
+  };
+  const stdFace = async a => {
     const name = stdFont(a);
     if (!fonts[name]) { const f = await doc.embedFont(StandardFonts[name]); fonts[name] = { f, safe: encoder(f) }; }
-    const { f, safe } = fonts[name];
+    return fonts[name];
+  };
+  for (const { pi, a } of edits) {
+    const page = pages[pi], R = ((page.getRotation().angle % 360) + 360) % 360, { P } = mapper(page, R);
+    if (a.ocr && a.words) {
+      // only the changed words, in the font matched to the line, each word in its own weight
+      const pl = ocrPlan(a); let x = pl.x;
+      for (const [i, r] of pl.runs.entries()) {
+        const { f, safe } = (a.face && await sysFont(a.face, r.b)) || await stdFace({ ...a, bold: r.b });
+        const t = (i ? ' ' : '') + safe(r.t);
+        page.drawText(t, { ...P(x, pl.base), size: a.size, font: f, color: hexRgb(a.color), rotate: degrees(R) });
+        x += f.widthOfTextAtSize(t, a.size);
+      }
+      continue;
+    }
+    if (!a.text) continue;
+    const { f, safe } = await stdFace(a);
     a.text.split('\n').forEach((line, i) => { if (line) page.drawText(safe(line), { ...P(a.x, a.y + a.size * (0.95 + 1.2 * i)), size: a.size, font: f, color: hexRgb(a.color), rotate: degrees(R) }); });
   }
   return doc.save();

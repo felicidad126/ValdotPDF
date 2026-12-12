@@ -19,7 +19,9 @@ contextBridge.exposeInMainWorld('api', {
   unlock: bytes => ipcRenderer.invoke('pdf:unlock', bytes),
   previewPage: opts => ipcRenderer.invoke('pdf:preview', opts),
   ocr: png => ipcRenderer.invoke('ocr:recognize', png),
-  onOcrProgress: fn => ipcRenderer.on('ocr:progress', (_e, m) => fn(m)),
+  fonts: () => ipcRenderer.invoke('fonts:list'),
+  readFont: (family, bold, italic) => ipcRenderer.invoke('fonts:read', { family, bold, italic }),
+  onOcrProgress:fn => ipcRenderer.on('ocr:progress', (_e, m) => fn(m)),
   onOpenFiles: fn => ipcRenderer.on('app:openFiles', (_e, files) => fn(files)),
   onClosing: fn => ipcRenderer.on('app:closing', () => fn()),
   closeReady: () => ipcRenderer.send('app:closeReady')

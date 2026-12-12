@@ -11,6 +11,7 @@ folder under `resources\app\node_modules\`.
 | PDF.js image and colour decoders (`pdfjs-dist/wasm`: OpenJPEG, JBIG2, qcms) | bundled | see `pdfjs-dist\wasm\LICENSE_*` | JPEG 2000 / JBIG2 images, ICC colours |
 | [pdf-lib](https://pdf-lib.js.org) | 1.17.1 | MIT | Building the exported PDF |
 | `@pdf-lib/standard-fonts`, `@pdf-lib/upng` | 1.0.0, 1.0.1 | MIT | pdf-lib |
+| `@pdf-lib/fontkit` | 1.1.1 | MIT | Embedding the installed font matched to an edited OCR'd line |
 | pako | 1.0.11 | MIT AND Zlib | pdf-lib |
 | tslib | 1.14.1 | 0BSD | pdf-lib |
 | [Tesseract.js](https://tesseract.projectnaptha.com) (`tesseract.js`, `tesseract.js-core`) | 5.1.1 | Apache-2.0 | OCR ("Make searchable") |
